@@ -207,11 +207,15 @@ def market_check(db: Session, p1_name: str, p2_name: str, start: datetime, now: 
         pairs = {k: (b, a) for k, (a, b) in pairs.items()}
     hr = pairs.get(HARD_ROCK)
     refs = {k: v for k, v in pairs.items() if k != HARD_ROCK}
-    cons = consensus_p1(refs)
+    sharp = [k for k in refs if any(x in k for x in SHARP_BOOKS)]
+    if sharp:                                       # sharp books' margin-free price is the best "true" estimate
+        cons, _ = fair_p1(refs, sharp)
+    else:
+        cons = consensus_p1(refs)
     if cons is None and refs:                       # fewer than 3 distinct books: use what there is
         cons, _ = fair_p1(refs, list(refs))
     return {"status": "ok", "books": len(refs), "hard_rock": hr, "consensus_p1": cons, "fixture_id": f["fixtureId"],
-            "flipped": flipped, "refs": refs}
+            "flipped": flipped, "refs": refs, "sharp_books": sharp}
 
 
 def board_by_fixture(db: Session, fixture_id: str, flipped: bool, now: datetime | None = None) -> dict | None:
@@ -229,6 +233,9 @@ def board_by_fixture(db: Session, fixture_id: str, flipped: bool, now: datetime 
 
 
 # ------------------------------------------------------------------ bulk sweeps (all matches, one book per credit)
+SHARP_BOOKS = ("pinnacle", "sbobet", "singbet", "betfair", "matchbook", "smarkets", "circa", "bookmaker")
+
+
 def ref_books() -> list[str]:
     return [b.strip() for b in os.environ.get("ODDSPAPI_REF_BOOKS", "draftkings").split(",") if b.strip()]
 

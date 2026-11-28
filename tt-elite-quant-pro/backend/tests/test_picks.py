@@ -224,3 +224,18 @@ def test_prequalified_but_hard_rock_not_offering_sends_nothing(f, db, monkeypatc
                         lambda db, *a, **k: {"status": "ok", "books": 6, "hard_rock": None, "consensus_p1": 0.58})
     r = picks_job(db)
     assert r["sent"] == 0 and not sent and "Hard Rock isn't offering" in r["skipped_by_market"][0]["reason"]
+
+
+def test_sharp_move_against_the_pick_is_skipped(f, db, monkeypatch):
+    _setup(db)
+    monkeypatch.setenv("ODDSPAPI_NO_HR_PICKS", "1")
+    _m(f, db, 20, p1=0.64)
+    sent = []
+    monkeypatch.setattr("ttq.services.alerts._send_telegram", lambda t, b: sent.append(b) or True)
+    _market(monkeypatch, {"status": "ok", "books": 1, "hard_rock": None, "consensus_p1": 0.60,
+                          "refs": {"draftkings": (1.60, 2.40)}})
+    # by start time the books moved to 48% for our player, while Hard Rock still pays +120
+    monkeypatch.setattr("ttq.providers.oddspapi.market_check",
+                        lambda db, *a, **k: {"status": "ok", "books": 6, "hard_rock": (2.20, 1.65), "consensus_p1": 0.48})
+    r = picks_job(db)
+    assert r["sent"] == 0 and not sent

@@ -206,6 +206,7 @@ PRICE_MIN, PRICE_MAX = 1.50, 3.00   # only -200 to +200: no -500 favourites (one
 HR_MIN_EDGE = 0.02        # Hard Rock must pay 2%+ above the fair (no-vig) price of the sharper books
 MODEL_MAX_AGAINST = -0.03 # and our model must not say the bet is clearly -EV
 MARKET_MAX_AGAINST = -0.03  # a model-edge pick is allowed unless the other books say it's clearly -EV
+INTEGRITY_MOVE = 0.08      # fair chance dropping 8+ points before the start: skip (fixing/injury signal)
 MODEL_PICK_MIN_P = 0.60     # model-edge picks only where the model is proven calibrated (60%+ favourites)
 MAX_FAV_TO_CHECK = 0.80   # don't spend a credit on huge favourites: their price can't land in the band
 
@@ -459,9 +460,18 @@ def picks_job(db: Session) -> dict:
             if mk.get("status") == "no_budget" and mins_left > 12:
                 unmark.append(m.id)
                 continue
+            pre_cons = info.get("consensus_p")          # fair chance of our side at the earlier screen
+            pre_side = info.get("side")
             send, info = decide_with_market(pk["side"], pk["p"], pk["min_american"], mk, pk["pred"],
                                             get_filters(db, False), allow_no_hr=False)
             info["verified"] = True
+            # Integrity guard: a sharp move against our side since the screen (e.g. +8 points the other way) is the
+            # classic match-fixing / injury signal in these leagues. Skip it.
+            if send and pre_cons is not None and info.get("side") == pre_side and info.get("consensus_p") is not None \
+                    and pre_cons - info["consensus_p"] > INTEGRITY_MOVE:
+                send = False
+                info["reason"] = (f"line moved sharply against {pre_side} ({pre_cons:.0%} -> {info['consensus_p']:.0%}); "
+                                  "possible integrity issue, skipped")
             if info.get("hr_missing"):
                 info["reason"] = "Hard Rock isn't offering this match (checked live), so no pick"
         if send and info.get("hr_listed") is False:
