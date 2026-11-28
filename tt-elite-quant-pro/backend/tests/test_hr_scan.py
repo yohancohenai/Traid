@@ -46,3 +46,27 @@ def test_scan_image_matches_and_sends(f, db, monkeypatch):
     assert hr_scan.send_value_picks(db, res) == 0                     # never twice
     txt = hr_scan.summary_text(res)
     assert "1 misplaced line" in txt and "Nowak" in txt or "Kowal" in txt
+
+
+def test_real_hard_rock_screenshot_is_read():
+    import os
+    import shutil
+    import pytest
+    if not shutil.which("tesseract"):
+        pytest.skip("tesseract not installed")
+    from ttq.ocr.hardrock import ocr_rows, read_pairs
+    img = open(os.path.join(os.path.dirname(__file__), "fixtures/hardrock/hr_list_crop.png"), "rb").read()
+    rows, _ = ocr_rows(img)
+    got = [(a.name, a.american, b.name, b.american) for a, b in read_pairs(rows)]
+    assert got == [("Mateusz Baran", -170, "Krzysztof Malcher", 120),
+                   ("Dawid Kotwica", -160, "Mikolaj Lukaszewski", 115),
+                   ("Piotr Maruszak", 100, "Mateusz Woskowicz", -140)]
+
+
+def test_wrapped_surname_first_names_attach_to_right_price():
+    from ttq.ocr.hardrock import read_pairs
+    rows = [Row([("Malcher,", 90, 10), ("+120", 90, 400)], 100), Row([("Krzysztof", 90, 10)], 130),
+            Row([("Baran,", 90, 10), ("Mateusz", 90, 80)], 0), Row([("-170", 90, 400)], 20),
+            Row([("Today,", 90, 10), ("7:20pm", 90, 60), ("EST", 90, 120)], 180)]
+    (a, b), = read_pairs(rows)
+    assert (a.name, a.american, b.name, b.american) == ("Mateusz Baran", -170, "Krzysztof Malcher", 120)

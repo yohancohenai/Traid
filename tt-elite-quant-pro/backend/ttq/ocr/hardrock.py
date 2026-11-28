@@ -33,6 +33,7 @@ class OcrUnavailable(RuntimeError):
 @dataclass
 class Row:
     words: list[tuple[str, float, int]]  # (text, confidence 0-100, left x)
+    top: int = 0                         # y of the line (for the block layout parser)
 
     @property
     def conf(self) -> float:
@@ -48,7 +49,8 @@ class PlayerLine:
 
 
 def norm_odds(tok: str) -> int | None:
-    t = tok.replace("−", "-").replace("–", "-").strip()
+    t = tok.replace("−", "-").replace("–", "-").replace("—", "-").strip()
+    t = re.sub(r"^[“”\"'~_‘’=]+(?=\d{3,4}$)", "-", t)     # OCR often reads the thin minus as a quote mark
     if EVEN_RE.match(t):
         return 100
     if ODDS_RE.match(t):
@@ -106,6 +108,63 @@ def pair_matches(lines: list[PlayerLine]) -> list[tuple[PlayerLine, PlayerLine]]
     return [(lines[i], lines[i + 1]) for i in range(0, len(lines) - 1, 2)]
 
 
+SEPARATOR_RE = re.compile(r"\b(today|tomorrow|streaming)\b|\d{1,2}:\d{2}\s*(am|pm)?", re.I)
+WORD_RE = re.compile(r"^[A-Za-zÀ-žŁłŚśŻżŹźĆćŃńÓóĄąĘę.'\-]+,?$")
+
+
+def _flip(name: str) -> str:
+    """'Malcher, Krzysztof' -> 'Krzysztof Malcher' (Hard Rock lists some players surname first)."""
+    if "," in name:
+        sur, first = name.split(",", 1)
+        return f"{first.strip()} {sur.strip()}".strip()
+    return name.strip()
+
+
+def parse_blocks(rows: list[Row]) -> list[tuple[PlayerLine, PlayerLine]]:
+    """Hard Rock list layout: two player rows (name left, moneyline box right), then a 'Today, 7:20pm EST' line.
+    Names may wrap onto a second line and may be 'Surname, First'. Each match block ends at its date line; every
+    name line is attached to the price closest to it vertically."""
+    pairs, block = [], []
+    def close(block):
+        odds = [(r.top, o, r.conf) for r in block for o in [_odds_in(r)] if o is not None]
+        if len(odds) != 2:
+            return
+        gap = max(abs(odds[1][0] - odds[0][0]), 1)
+        names: dict[int, list[str]] = {0: [], 1: []}
+        for r in block:
+            words = [w for w, _, _ in sorted(r.words, key=lambda w: w[2])
+                     if WORD_RE.match(w) and w.upper().strip(".,") not in JUNK and len(w.strip(".,")) > 1]
+            if not words:
+                continue
+            d = [abs(r.top - o[0]) for o in odds]
+            k = 0 if d[0] <= d[1] else 1
+            if d[k] <= gap * 0.75:
+                names[k].append(" ".join(words))
+        if names[0] and names[1]:
+            pairs.append((PlayerLine(_flip(" ".join(names[0])), odds[0][1], odds[0][2]),
+                          PlayerLine(_flip(" ".join(names[1])), odds[1][1], odds[1][2])))
+    for r in sorted(rows, key=lambda r: r.top):
+        text = " ".join(w for w, _, _ in r.words)
+        if SEPARATOR_RE.search(text):
+            close(block)
+            block = []
+        else:
+            block.append(r)
+    close(block)
+    return pairs
+
+
+def _odds_in(r: Row) -> int | None:
+    vals = [norm_odds(w) for w, _, _ in sorted(r.words, key=lambda w: w[2])]
+    vals = [v for v in vals if v is not None]
+    return vals[-1] if vals else None
+
+
+def read_pairs(rows: list[Row]) -> list[tuple[PlayerLine, PlayerLine]]:
+    """Block layout first (the real Hard Rock list); fall back to simple row pairing."""
+    return parse_blocks(rows) or pair_matches(parse_rows(rows))
+
+
 def ocr_rows(image_bytes: bytes) -> tuple[list[Row], str]:
     if not shutil.which("tesseract"):
         raise OcrUnavailable("Tesseract is not installed. On Mac: `brew install tesseract`; Docker images include it.")
@@ -126,7 +185,8 @@ def ocr_rows(image_bytes: bytes) -> tuple[list[Row], str]:
             continue
         key = (d["block_num"][i], d["par_num"][i], d["line_num"][i])
         groups.setdefault(key, []).append((txt, float(d["conf"][i]), int(d["left"][i]), int(d["top"][i])))
-    rows = [Row([(t, c, l) for t, c, l, _ in ws]) for _, ws in sorted(groups.items(), key=lambda kv: min(w[3] for w in kv[1]))]
+    rows = [Row([(t, c, l) for t, c, l, _ in ws], min(w[3] for w in ws))
+            for _, ws in sorted(groups.items(), key=lambda kv: min(w[3] for w in kv[1]))]
     text = "\n".join(" ".join(w[0] for w in r.words) for r in rows)
     return rows, text
 

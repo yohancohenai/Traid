@@ -108,10 +108,11 @@ def apply_reply(db: Session, reply_to_id: int, text: str, now=None) -> str:
 
 def price_from_screenshot(image: bytes, pick_name: str) -> int | None:
     """Read a Hard Rock screenshot and return the moneyline shown next to the picked player, or None."""
-    from ttq.ocr.hardrock import name_score, ocr_rows, parse_rows
+    from ttq.ocr.hardrock import name_score, ocr_rows, parse_rows, read_pairs
     rows, _ = ocr_rows(image)
     best = None
-    for line in parse_rows(rows):
+    lines = [pl for pair in read_pairs(rows) for pl in pair] or parse_rows(rows)
+    for line in lines:
         if line.american is None:
             continue
         sc = name_score(line.name.replace(",", " "), pick_name)

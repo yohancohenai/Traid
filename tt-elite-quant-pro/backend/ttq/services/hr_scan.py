@@ -48,16 +48,19 @@ def evaluate(pred, hr: tuple[float, float], cons_p1: float | None) -> dict:
 
 
 def scan_image(db: Session, image: bytes, now=None) -> dict:
-    from ttq.ocr.hardrock import ocr_rows, pair_matches, parse_rows, propose
+    from ttq.ocr.hardrock import ocr_rows, propose, read_pairs
     from ttq.providers.oddspapi import from_sweep
     from ttq.services.modeling import latest_prediction
     now = now or utcnow()
     rows, _ = ocr_rows(image)
-    props = propose(db, pair_matches(parse_rows(rows)), False, now=now, horizon_hours=12)
+    props = propose(db, read_pairs(rows), False, now=now, horizon_hours=12)
     out = {"read": len(props), "matched": 0, "value": [], "no_value": [], "unmatched": []}
     for pr in props:
         if not pr["match_id"] or pr["p1_american"] is None or pr["p2_american"] is None:
             out["unmatched"].append(f"{pr['read']['p1']} / {pr['read']['p2']}")
+            continue
+        if any("implausible" in x for x in pr["reasons"]):      # e.g. a minus sign misread: never bet on it
+            out["unmatched"].append(f"{pr['read']['p1']} / {pr['read']['p2']} (prices look misread)")
             continue
         m = db.get(Match, pr["match_id"])
         pred = latest_prediction(db, m.id)
