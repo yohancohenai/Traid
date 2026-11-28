@@ -37,9 +37,13 @@ def evaluate(pred, hr: tuple[float, float], cons_p1: float | None) -> dict:
         fair = (mp + cons) / 2 if cons is not None else mp
         need = EDGE_WITH_MARKET if cons is not None else EDGE_MODEL_ONLY
         ev = fair * dec - 1
-        ok = PRICE_MIN <= dec <= PRICE_MAX and ev >= need and (cons is not None or lo * dec >= 1.0)
-        if cons is not None and cons * dec - 1 < 0:      # the sharper book says it's -EV: never send
-            ok = False
+        in_band = PRICE_MIN <= dec <= PRICE_MAX
+        market_line = cons is not None and ev >= need and cons * dec - 1 >= 0          # misplaced vs other books
+        model_edge = mp >= 0.60 and mp * dec - 1 >= 0.03 and lo * dec >= 1.0 and \
+            (cons is None or cons * dec - 1 >= -0.03)                                    # model's own read
+        if cons is None:
+            model_edge = model_edge and mp * dec - 1 >= EDGE_MODEL_ONLY
+        ok = in_band and (market_line or model_edge)
         rows.append({"side": sd, "p": round(fair, 4), "model_p": round(mp, 4), "consensus_p": cons,
                      "hr_decimal": round(dec, 3), "hr_american": decimal_to_american(dec), "ev": round(ev, 4),
                      "fair_american": decimal_to_american(1 / max(fair, 0.01)), "value": ok})

@@ -145,10 +145,12 @@ def test_set_market_calibration_values():
     assert 0.36 < fav_minus_1_5(0.6) < 0.42 and fav_minus_1_5(0.75) > fav_minus_1_5(0.6)
 
 
-def test_market_must_not_say_negative_ev():
-    mk = {"status": "ok", "books": 30, "hard_rock": (1.76, 2.05), "consensus_p1": 0.56}   # 0.56*1.76 = 0.986
+def test_market_must_not_be_clearly_against():
+    mk = {"status": "ok", "books": 30, "hard_rock": (1.76, 2.05), "consensus_p1": 0.56}   # market -1.4%: tolerated
     send, info = decide_with_market("p1", 0.64, -135, mk, _Pred(0.64, 0.60, 0.68))
-    assert not send
+    assert send and info["why"] == "model edge"
+    send, _ = decide_with_market("p1", 0.64, -135, {**mk, "consensus_p1": 0.53}, _Pred(0.64, 0.60, 0.68))
+    assert not send                                                                         # market -6.7%
 
 
 def test_credits_are_paced_through_the_day():
@@ -274,3 +276,17 @@ def test_alt_mode_alternates_hard_rock_and_logs_coverage(db, monkeypatch):
     assert op.sweep(db, force=True)["with_hard_rock"] == 0          # next sweep skips Hard Rock
     cov = op._get_row(db, "oddspapi_coverage")["items"]
     assert cov[0]["priced"]["hardrockbet"] == 1 and 19 <= cov[0]["hardrockbet_leads"][0] <= 20
+
+
+def test_model_edge_qualifies_without_a_misplaced_line():
+    pred = _Pred(0.70, 0.64, 0.76)
+    # Hard Rock -150 (1.667) = exactly the other books' fair price (60%): not misplaced, but the model says 70%
+    mk = {"status": "ok", "books": 8, "hard_rock": (1.667, 2.30), "consensus_p1": 0.60}
+    send, info = decide_with_market("p1", 0.70, -150, mk, pred)
+    assert send and info["why"] == "model edge"
+    # market clearly against (fair 66% vs Hard Rock -150 -> -0% fine; make it 55% fav for the other side)
+    send, info = decide_with_market("p1", 0.70, -150, {**mk, "consensus_p1": 0.52}, pred)
+    assert not send                                    # books say -13%: model alone is not enough
+    # model below 60%: only a misplaced line can qualify
+    send, info = decide_with_market("p1", 0.57, -150, mk, _Pred(0.57, 0.52, 0.62))
+    assert not send

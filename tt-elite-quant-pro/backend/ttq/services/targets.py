@@ -35,8 +35,8 @@ def side_target(p: float, lo: float, F: dict) -> float | None:
     """Smallest decimal price that passes the model-side filters, or None if no plausible price qualifies."""
     if not (0 < p < 1) or not (0 < lo < 1):
         return None
-    need = max((1 + F["min_ev"]) / p, (1 + F["min_ev_low"]) / lo, F["min_decimal_odds"])
-    if need > F["max_decimal_odds"] or need > (1 + F.get("max_ev", 0.25)) / p:
+    need = max((1 + F["min_ev"]) / p, (1 + F["min_ev_low"]) / lo, F.get("min_decimal_odds", 1.01))
+    if need > F.get("max_decimal_odds", 10.0) or need > (1 + F.get("max_ev", 0.25)) / p:
         return None
     return need
 
@@ -205,6 +205,8 @@ HR_OUTLIER = 0.12         # skip if Hard Rock's no-vig chance is 12+ points away
 PRICE_MIN, PRICE_MAX = 1.50, 3.00   # only -200 to +200: no -500 favourites (one loss wipes out five wins)
 HR_MIN_EDGE = 0.02        # Hard Rock must pay 2%+ above the fair (no-vig) price of the sharper books
 MODEL_MAX_AGAINST = -0.03 # and our model must not say the bet is clearly -EV
+MARKET_MAX_AGAINST = -0.03  # a model-edge pick is allowed unless the other books say it's clearly -EV
+MODEL_PICK_MIN_P = 0.60     # model-edge picks only where the model is proven calibrated (60%+ favourites)
 MAX_FAV_TO_CHECK = 0.80   # don't spend a credit on huge favourites: their price can't land in the band
 
 
@@ -257,13 +259,21 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
         if not (PRICE_MIN <= dec <= PRICE_MAX):
             notes.append(f"{sd} {row['hr_american']:+d} outside -200..+200")
             continue
-        if row["market_ev_at_hr"] < HR_MIN_EDGE:
-            notes.append(f"{sd} {row['hr_american']:+d}: only {row['market_ev_at_hr']:+.1%} vs fair {decimal_to_american(1 / cons):+d}")
+        # Two ways to qualify (both need the -200..+200 band):
+        #  A. misplaced line: Hard Rock pays 2%+ over the other books' fair price and the model doesn't object;
+        #  B. model edge: the model (form, ratings, H2H, sets/points, calibrated for 60%+ favourites) sees 3%+ EV at
+        #     Hard Rock's price, still +EV at the cautious end of its range, and the market isn't clearly against it.
+        mk_line = row["market_ev_at_hr"] >= HR_MIN_EDGE and row["blend_ev_at_hr"] >= HR_MIN_EDGE \
+            and row["model_ev_at_hr"] >= MODEL_MAX_AGAINST
+        model_edge = mp >= MODEL_PICK_MIN_P and row["model_ev_at_hr"] >= F["min_ev"] and lo * dec - 1 >= F["min_ev_low"] \
+            and row["market_ev_at_hr"] >= MARKET_MAX_AGAINST
+        if not (mk_line or model_edge):
+            notes.append(f"{sd} {row['hr_american']:+d}: model {mp:.0%} ({row['model_ev_at_hr']:+.1%}), "
+                         f"market fair {decimal_to_american(1 / cons):+d} ({row['market_ev_at_hr']:+.1%})")
             continue
-        if row["blend_ev_at_hr"] < HR_MIN_EDGE or row["model_ev_at_hr"] < MODEL_MAX_AGAINST:
-            notes.append(f"{sd} {row['hr_american']:+d}: model disagrees ({mp:.0%})")
-            continue
-        if best is None or row["market_ev_at_hr"] > best["market_ev_at_hr"]:
+        row["why"] = "both" if (mk_line and model_edge) else ("misplaced line" if mk_line else "model edge")
+        score = row["blend_ev_at_hr"]
+        if best is None or score > best["blend_ev_at_hr"]:
             best = row
     if best is None:
         info["reason"] = "; ".join(notes) or "no side passes"
@@ -278,7 +288,9 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
     if refs:          # the best price anywhere else, for context (the fair price uses every book)
         bk, pr = max(((k, v[0] if best["side"] == "p1" else v[1]) for k, v in refs.items()), key=lambda x: x[1])
         info["best_other"] = [bk, decimal_to_american(pr)]
-    info["reason"] = "misplaced Hard Rock line: Hard Rock pays more than the fair price of the other books"
+    info["reason"] = {"both": "model edge AND misplaced Hard Rock line",
+                      "misplaced line": "misplaced Hard Rock line: pays more than the other books' fair price",
+                      "model edge": "model edge at Hard Rock's price (market not against it)"}[best["why"]]
     return True, info
 
 
@@ -302,7 +314,12 @@ def _decide_without_hr(p: float, side: str, pred, cons_p1: float, mk: dict, F: d
             continue                       # only a favourite that model and market agree on
         offered = max([(a if sd == "p1" else b) for a, b in refs.values()] or [0])
         pb = (mp + cons) / 2
-        am = round_up_american(max((1 + BLEND_MIN_EV) / pb, PRICE_MIN))
+        need_d = max((1 + BLEND_MIN_EV) / pb, PRICE_MIN)
+        if mp >= MODEL_PICK_MIN_P:         # model-edge route: the model's own minimum, if the market isn't against it
+            t = side_target(mp, lo, F)
+            if t:
+                need_d = min(need_d, max(t, (1 + MARKET_MAX_AGAINST) / cons, PRICE_MIN))
+        am = round_up_american(need_d)
         need = american_to_decimal(am)
         if need > PRICE_MAX:
             notes.append(f"{sd}: would need {am:+d}, outside -200..+200")
@@ -449,9 +466,17 @@ def picks_job(db: Session) -> dict:
                 info["reason"] = "Hard Rock isn't offering this match (checked live), so no pick"
         if send and info.get("hr_listed") is False:
             pk = {**pk, "side": info["side"], "p": info["p"], "min_american": info["min_american"]}
-        elif send:          # real Hard Rock line: the floor is the lowest price still 2%+ above the market's fair price
+        elif send:          # real Hard Rock line: the floor is the lowest price at which the pick still qualifies
+            floors = []
+            if info.get("why") in ("misplaced line", "both"):
+                floors.append((1 + HR_MIN_EDGE) / info["consensus_p"])
+            if info.get("why") in ("model edge", "both"):
+                lo = pk["pred"].p1_ci_low if info["side"] == "p1" else 1 - pk["pred"].p1_ci_high
+                t = side_target(info["model_p"], lo, get_filters(db, False))
+                if t:
+                    floors.append(max(t, (1 + MARKET_MAX_AGAINST) / info["consensus_p"]))
             pk = {**pk, "side": info["side"], "p": info["p"],
-                  "min_american": round_up_american((1 + HR_MIN_EDGE) / info["consensus_p"])}
+                  "min_american": round_up_american(min(floors) if floors else info["hr_decimal"])}
         info["units"] = suggested_units(db, info.get("market_ev_at_hr"), info.get("hr_decimal"))
         name = m.player1.canonical_name if pk["side"] == "p1" else m.player2.canonical_name
         _log_market_check(db, {"at": utcnow().isoformat(), "match_id": m.id, "match": f"{m.player1.canonical_name} vs "
