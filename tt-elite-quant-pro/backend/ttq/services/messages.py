@@ -78,6 +78,12 @@ def conditional_pick_text(db: Session, m: Match, pred: Prediction, side: str, p:
         odds_line = f"Odds: {hr_dec:.2f} ({hr_am:+d}) Hard Rock now | Prob: {p:.1%} | EV: {p * hr_dec - 1:.1%}"
     else:
         odds_line = f"Odds: {dec:.2f} ({min_american:+d}) | Prob: {p:.1%} | EV: {p * dec - 1:.1%}"
+    mp, cp = market.get("model_p"), market.get("consensus_p")
+    if mp is None:
+        mp = pred.p1_win if side == "p1" else 1 - pred.p1_win
+    price = hr_dec if hr_am is not None else dec
+    hr_imp = f" | Hard Rock implies {1 / price:.1%}" if hr_am is not None else ""
+    split_line = f"Bot model: {mp:.1%}" + (f" | Other books (fair): {cp:.1%}" if cp else "") + hr_imp
     lines = [
         f"{m.player1.canonical_name} vs {m.player2.canonical_name}",
         f"Pick: {pick} ({'HOME' if side == 'p1' else 'AWAY'})",
@@ -87,6 +93,7 @@ def conditional_pick_text(db: Session, m: Match, pred: Prediction, side: str, p:
         f"Model: {_model_line(db, pred)}",
         f"Ruleset: EV>={F['min_ev']:.0%}, edge>={F['min_edge']:.0%}, EV@low>={F['min_ev_low']:.0%} ({ruleset_date})",
     ]
+    lines.append(split_line)
     if p >= 0.5:      # set handicap: calibrated on real results (see services/set_markets.py)
         from ttq.odds.math import decimal_to_american
         from ttq.services.set_markets import fav_minus_1_5, params
