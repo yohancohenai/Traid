@@ -53,8 +53,10 @@ jobs:
       ODDSPAPI_NEED_GAP_MINUTES: "60"
       ODDSPAPI_MONTHLY_CAP: "240"
       ODDSPAPI_BOOST_UNTIL: "2026-11-30T05:00:00Z"   # full coverage until Sun 11:59 PM ET, then back to normal
-      ODDSPAPI_BOOST_DAILY_CAP: "45"                 # Hard Rock + DraftKings every 75 min = ~40 credits/day
+      ODDSPAPI_BOOST_DAILY_CAP: "50"                 # ~32 Hard Rock + 12 DraftKings reads + a few match checks
       ODDSPAPI_BOOST_SWEEP_MINUTES: "75"
+      ODDSPAPI_BOOST_HR_MINUTES: "45"                # Hard Rock lists ~20 min before start: read it often
+      ODDSPAPI_BOOST_REF_MINUTES: "120"              # DraftKings lists ~2 h ahead: every 2 h is enough
     steps:
       - uses: actions/checkout@v4
         with:

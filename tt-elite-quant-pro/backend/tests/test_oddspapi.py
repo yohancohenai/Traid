@@ -313,3 +313,34 @@ def test_boost_window_switches_settings_and_turns_itself_off(monkeypatch):
     assert op.boost_on() and op.caps()[0] == 45 and op.sweep_minutes() == 75
     monkeypatch.setenv("ODDSPAPI_BOOST_UNTIL", (utcnow() - timedelta(hours=1)).isoformat())
     assert not op.boost_on() and op.caps()[0] == 8 and op.sweep_minutes() == 100000
+
+
+def test_boost_reads_books_on_their_own_clock_and_merges(db, monkeypatch):
+    from datetime import timedelta
+    monkeypatch.setenv("ODDSPAPI_KEY", "k")
+    monkeypatch.setenv("ODDSPAPI_BOOST_UNTIL", (utcnow() + timedelta(hours=5)).isoformat())
+    monkeypatch.setenv("ODDSPAPI_BOOST_DAILY_CAP", "45")
+    monkeypatch.setattr(op, "paced_allowance", lambda cap, now: cap)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    op._put_row(db, "oddspapi_fixtures", {"fetched_at": utcnow().isoformat(), "fixtures": []})
+    far = (utcnow() + timedelta(minutes=90)).isoformat()
+    soon = (utcnow() + timedelta(minutes=15)).isoformat()
+    calls = []
+    class R:
+        status_code = 200
+        def __init__(self, slug): self.slug = slug
+        def json(self):
+            rows = [{"fixtureId": "far", "startTime": far, "statusId": 0, "bookmakerOdds": {self.slug: _book(1.8, 2.0)}}]
+            if self.slug == "hardrockbet":
+                rows = [{"fixtureId": "soon", "startTime": soon, "statusId": 0, "bookmakerOdds": {self.slug: _book(1.7, 2.1)}}]
+            return rows
+    monkeypatch.setattr(op.httpx, "get", lambda url, params=None, **k: calls.append(params["bookmaker"]) or R(params["bookmaker"]))
+    now = utcnow()
+    op.sweep(db, now)
+    assert sorted(calls) == ["draftkings", "hardrockbet"]
+    calls.clear()
+    assert op.sweep(db, now + timedelta(minutes=10))["why"] == "not due"
+    op.sweep(db, now + timedelta(minutes=41))                       # only Hard Rock is due again
+    assert calls == ["hardrockbet"]
+    boards = op.latest_sweep(db)["boards"]
+    assert "draftkings" in boards["far"]["books"] and "hardrockbet" in boards["soon"]["books"]

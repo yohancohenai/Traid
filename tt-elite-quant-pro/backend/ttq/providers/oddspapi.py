@@ -307,15 +307,29 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
     if not api_key():
         return {"swept": False, "why": "no key"}
     last = latest_sweep(db)
-    gap = min(NEED_GAP_MIN, sweep_fresh_minutes()) if need else sweep_minutes()
-    if not force and last.get("fetched_at") and \
-            now - datetime.fromisoformat(last["fetched_at"]) < timedelta(minutes=gap):
-        return {"swept": False, "why": "not due"}
-    # Hard Rock coverage of TT Elite on OddsPapi is patchy: "alt" adds it on every other sweep to measure when (how
-    # long before start) Hard Rock prices appear, without halving the number of market sweeps.
-    mode = "1" if boost_on(now) else os.environ.get("ODDSPAPI_SWEEP_HARDROCK", "1")
-    with_hr = mode == "1" or (mode == "alt" and HARD_ROCK not in (last.get("books") or []))
-    books = ([HARD_ROCK] if with_hr else []) + ref_books()
+    boost = boost_on(now)
+    book_at = dict(last.get("book_at") or {})
+    if boost:
+        # Hard Rock posts TT Elite lines only ~20 min before start, DraftKings ~2 h ahead: read each book on its
+        # own clock and merge into one board, so Hard Rock is caught often without re-buying DraftKings each time.
+        def due(slug, minutes):
+            t = book_at.get(slug)
+            return force or not t or now - datetime.fromisoformat(t) >= timedelta(minutes=minutes)
+        books = [b for b, mins in [(HARD_ROCK, int(os.environ.get("ODDSPAPI_BOOST_HR_MINUTES", "40")))] +
+                 [(r, int(os.environ.get("ODDSPAPI_BOOST_REF_MINUTES", "120"))) for r in ref_books()] if due(b, mins)]
+        if need and not books:
+            books = [r for r in ref_books() if due(r, sweep_fresh_minutes())]
+        if not books:
+            return {"swept": False, "why": "not due"}
+    else:
+        gap = min(NEED_GAP_MIN, sweep_fresh_minutes()) if need else sweep_minutes()
+        if not force and last.get("fetched_at") and \
+                now - datetime.fromisoformat(last["fetched_at"]) < timedelta(minutes=gap):
+            return {"swept": False, "why": "not due"}
+        # Hard Rock coverage of TT Elite on OddsPapi is patchy: "alt" adds it on every other sweep.
+        mode = os.environ.get("ODDSPAPI_SWEEP_HARDROCK", "1")
+        with_hr = mode == "1" or (mode == "alt" and HARD_ROCK not in (last.get("books") or []))
+        books = ([HARD_ROCK] if with_hr else []) + ref_books()
     cache = _get_row(db, "oddspapi_fixtures")
     fx_fresh = cache.get("fetched_at") and now - datetime.fromisoformat(cache["fetched_at"]) < FIXTURE_REFRESH
     cost = len(books) + (0 if fx_fresh else 1)
@@ -325,6 +339,14 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
     names = {f["fixtureId"]: f for f in fixtures(db, now + timedelta(hours=2), now)} if not fx_fresh else \
         {f["fixtureId"]: f for f in cache.get("fixtures", [])}
     boards: dict[str, dict] = {}
+    if boost:                                     # keep the other books' prices for matches not started yet
+        for fid, b in (last.get("boards") or {}).items():
+            try:
+                started = datetime.fromisoformat(b["start"].replace("Z", "+00:00")) <= now
+            except Exception:  # noqa
+                started = True
+            if not started:
+                boards[fid] = {**b, "books": {k: v for k, v in b["books"].items() if k not in books}}
     returned: dict[str, int] = {}
     for i, slug in enumerate(books):
         if i:
@@ -347,7 +369,12 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
         for fid, b in boards.items():
             if not b["p1"] and fid in names:
                 b["p1"], b["p2"] = names[fid].get("participant1Name", ""), names[fid].get("participant2Name", "")
-    _put_row(db, "oddspapi_sweep", {"fetched_at": now.isoformat(), "boards": boards, "books": books})
+    for b in books:
+        book_at[b] = now.isoformat()
+    boards = {k: v for k, v in boards.items() if v["books"]}
+    all_books = sorted({k for v in boards.values() for k in v["books"]} | set(books))
+    _put_row(db, "oddspapi_sweep", {"fetched_at": now.isoformat(), "boards": boards, "books": all_books,
+                                    "book_at": book_at})
     n_hr = sum(1 for b in boards.values() if HARD_ROCK in b["books"])
     _log_coverage(db, now, books, returned, boards)
     return {"swept": True, "matches": len(boards), "with_hard_rock": n_hr, "credits": cost}
