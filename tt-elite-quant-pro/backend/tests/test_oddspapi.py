@@ -290,3 +290,15 @@ def test_model_edge_qualifies_without_a_misplaced_line():
     # model below 60%: only a misplaced line can qualify
     send, info = decide_with_market("p1", 0.57, -150, mk, _Pred(0.57, 0.52, 0.62))
     assert not send
+
+
+def test_floor_never_below_band_and_still_qualifies():
+    from ttq.services.targets import qualifying_floor
+    F = {"min_ev": 0.03, "min_ev_low": 0.0}
+    # misplaced line on a heavy favourite: floor must not drop below -200 (1.50)
+    info = {"why": "misplaced line", "side": "p1", "p": 0.71, "model_p": 0.72, "consensus_p": 0.70, "hr_decimal": 1.55}
+    assert qualifying_floor(info, _Pred(0.72, 0.68, 0.76), F) >= 1.50
+    # at its own floor the pick must still pass every rule of its route
+    info = {"why": "misplaced line", "side": "p1", "p": 0.64, "model_p": 0.62, "consensus_p": 0.66, "hr_decimal": 1.70}
+    f = qualifying_floor(info, _Pred(0.62, 0.58, 0.66), F)
+    assert 0.66 * f - 1 >= 0.02 - 1e-9 and 0.64 * f - 1 >= 0.02 - 1e-9 and 0.62 * f - 1 >= -0.03 - 1e-9

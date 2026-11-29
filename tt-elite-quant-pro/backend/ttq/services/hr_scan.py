@@ -28,27 +28,40 @@ PRICE_MIN, PRICE_MAX = 1.50, 3.00
 MARKET_MAX_AGE_MIN = 180
 
 
-def evaluate(pred, hr: tuple[float, float], cons_p1: float | None) -> dict:
-    """Best side of one match at Hard Rock's prices. Returns {'value': bool, ...}."""
+def evaluate(pred, hr: tuple[float, float], cons_p1: float | None, F: dict | None = None,
+             model_min_p: float | None = None) -> dict:
+    """Best side of one match at Hard Rock's prices, using exactly the rules of the automatic picks
+    (targets.decide_with_market) when a market price exists; otherwise the model alone with a bigger edge."""
+    from ttq.services.targets import decide_with_market, qualifying_floor
+    F = F or {"min_ev": 0.03, "min_ev_low": 0.0}
+    if cons_p1 is not None:
+        p_fav = max(pred.p1_win, 1 - pred.p1_win)
+        side = "p1" if pred.p1_win >= 0.5 else "p2"
+        ok, info = decide_with_market(side, p_fav, 0, {"status": "ok", "hard_rock": hr, "consensus_p1": cons_p1},
+                                      pred, F, allow_no_hr=False, model_min_p=model_min_p)
+        sd = info.get("side", side)
+        dec = info.get("hr_decimal") or (hr[0] if sd == "p1" else hr[1])
+        cons = cons_p1 if sd == "p1" else 1 - cons_p1
+        mp = pred.p1_win if sd == "p1" else 1 - pred.p1_win
+        fair = info.get("p") or (mp + cons) / 2
+        r = {"side": sd, "p": round(fair, 4), "model_p": round(mp, 4), "consensus_p": round(cons, 4),
+             "hr_decimal": round(dec, 3), "hr_american": decimal_to_american(dec), "ev": round(fair * dec - 1, 4),
+             "fair_american": decimal_to_american(1 / max(fair, 0.01)), "value": ok, "why": info.get("why"),
+             "reason": info.get("reason")}
+        if ok:
+            r["floor"] = qualifying_floor({**info, "consensus_p": cons}, pred, F, model_min_p)
+        return r
     rows = []
     for sd, mp, lo in (("p1", pred.p1_win, pred.p1_ci_low), ("p2", 1 - pred.p1_win, 1 - pred.p1_ci_high)):
         dec = hr[0] if sd == "p1" else hr[1]
-        cons = None if cons_p1 is None else (cons_p1 if sd == "p1" else 1 - cons_p1)
-        fair = (mp + cons) / 2 if cons is not None else mp
-        need = EDGE_WITH_MARKET if cons is not None else EDGE_MODEL_ONLY
-        ev = fair * dec - 1
-        in_band = PRICE_MIN <= dec <= PRICE_MAX
-        market_line = cons is not None and ev >= need and cons * dec - 1 >= 0          # misplaced vs other books
-        model_edge = mp >= 0.60 and mp * dec - 1 >= 0.03 and lo * dec >= 1.0 and \
-            (cons is None or cons * dec - 1 >= -0.03)                                    # model's own read
-        if cons is None:
-            model_edge = model_edge and mp * dec - 1 >= EDGE_MODEL_ONLY
-        ok = in_band and (market_line or model_edge)
-        rows.append({"side": sd, "p": round(fair, 4), "model_p": round(mp, 4), "consensus_p": cons,
-                     "hr_decimal": round(dec, 3), "hr_american": decimal_to_american(dec), "ev": round(ev, 4),
-                     "fair_american": decimal_to_american(1 / max(fair, 0.01)), "value": ok})
-    best = max(rows, key=lambda r: (r["value"], r["ev"]))
-    return best
+        ok = PRICE_MIN <= dec <= PRICE_MAX and mp >= (model_min_p or 0.60) and mp * dec - 1 >= EDGE_MODEL_ONLY \
+            and lo * dec >= 1.0
+        floor = max((1 + EDGE_MODEL_ONLY) / mp, 1 / max(lo, 1e-6), PRICE_MIN)
+        rows.append({"side": sd, "p": round(mp, 4), "model_p": round(mp, 4), "consensus_p": None,
+                     "hr_decimal": round(dec, 3), "hr_american": decimal_to_american(dec), "ev": round(mp * dec - 1, 4),
+                     "fair_american": decimal_to_american(1 / max(mp, 0.01)), "value": ok, "why": "model edge",
+                     "floor": min(floor, dec)})
+    return max(rows, key=lambda r: (r["value"], r["ev"]))
 
 
 def scan_image(db: Session, image: bytes, now=None) -> dict:
@@ -66,6 +79,9 @@ def scan_image(db: Session, image: bytes, now=None) -> dict:
         if any("implausible" in x for x in pr["reasons"]):      # e.g. a minus sign misread: never bet on it
             out["unmatched"].append(f"{pr['read']['p1']} / {pr['read']['p2']} (prices look misread)")
             continue
+        if any(("more than one" in x or "more than once" in x) for x in pr["reasons"]):   # could be the wrong match
+            out["unmatched"].append(f"{pr['read']['p1']} / {pr['read']['p2']} (ambiguous match)")
+            continue
         m = db.get(Match, pr["match_id"])
         pred = latest_prediction(db, m.id)
         if pred is None or pred.data_quality == "LOW":
@@ -79,7 +95,9 @@ def scan_image(db: Session, image: bytes, now=None) -> dict:
         except Exception:  # noqa
             mk = None
         cons = mk.get("consensus_p1") if mk and mk.get("status") == "ok" else None
-        r = evaluate(pred, hr, cons)
+        from ttq.services.app_settings import get_filters, get_setting
+        min_p = max(0.58, float(get_setting(db, "alerts").get("picks_min_prob", 0.60)))
+        r = evaluate(pred, hr, cons, get_filters(db, False), min_p)
         r.update({"match": m, "pred": pred, "books": (mk or {}).get("books") if cons is not None else 0})
         (out["value"] if r["value"] else out["no_value"]).append(r)
     return out
@@ -120,9 +138,8 @@ def send_value_picks(db: Session, res: dict) -> int:
         m = r["match"]
         if str(m.id) in sent:
             continue
-        need = EDGE_WITH_MARKET if r["consensus_p"] is not None else EDGE_MODEL_ONLY
-        min_am = round_up_american((1 + need) / r["p"])
-        info = {"hr_american": r["hr_american"], "hr_decimal": r["hr_decimal"], "consensus_p": r["consensus_p"],
+        min_am = round_up_american(r["floor"])
+        info = {"model_p": r["model_p"], "why": r.get("why"), "hr_american": r["hr_american"], "hr_decimal": r["hr_decimal"], "consensus_p": r["consensus_p"],
                 "books": r["books"], "market_ev_at_hr": (round(r["consensus_p"] * r["hr_decimal"] - 1, 4)
                                                           if r["consensus_p"] is not None else None), "units": 1.0}
         title, body = conditional_pick_text(db, m, r["pred"], r["side"], r["p"], min_am, info)

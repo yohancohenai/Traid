@@ -135,13 +135,16 @@ def find_fixture(fixtures: list[dict], p1: str, p2: str, start: datetime) -> tup
     return best
 
 
-def fixtures(db: Session, need_start: datetime, now: datetime | None = None) -> list[dict]:
-    """Cached TT Elite fixture list; refreshed (1 credit) only when called after a cache miss, at most every 6 h."""
+MISS_REFRESH = timedelta(hours=3)
+
+
+def fixtures(db: Session, need_start: datetime, now: datetime | None = None, miss: bool = False) -> list[dict]:
+    """Cached TT Elite fixture list (1 credit to refresh): once a day, or after a cache miss at most every 3 h."""
     now = now or utcnow()
     cache = _get_row(db, "oddspapi_fixtures")
     fx = cache.get("fixtures", [])
     fetched = datetime.fromisoformat(cache["fetched_at"]) if cache.get("fetched_at") else None
-    if fetched and now - fetched < FIXTURE_REFRESH:     # at most one list request every 3 hours
+    if fetched and now - fetched < (MISS_REFRESH if miss else FIXTURE_REFRESH):
         return fx
     if not can_spend(db, 2, now):          # keep 1 credit for the odds call itself
         return fx
@@ -195,7 +198,7 @@ def market_check(db: Session, p1_name: str, p2_name: str, start: datetime, now: 
     cached = _get_row(db, "oddspapi_fixtures").get("fixtures", [])
     hit = find_fixture(cached, p1_name, p2_name, start)
     if not hit:                                    # only a miss can cost a list request
-        hit = find_fixture(fixtures(db, start, now), p1_name, p2_name, start)
+        hit = find_fixture(fixtures(db, start, now, miss=True), p1_name, p2_name, start)
     if not hit or not can_spend(db, 1, now):
         return {"status": "no_fixture" if not hit else "no_budget"}
     f, flipped = hit
@@ -229,7 +232,8 @@ def board_by_fixture(db: Session, fixture_id: str, flipped: bool, now: datetime 
     pairs = winner_pairs(board)
     if flipped:
         pairs = {k: (b, a) for k, (a, b) in pairs.items()}
-    return {"status": "ok", "books": len(pairs), "hard_rock": pairs.get(HARD_ROCK), "consensus_p1": consensus_p1(pairs)}
+    refs = {k: v for k, v in pairs.items() if k != HARD_ROCK}
+    return {"status": "ok", "books": len(refs), "hard_rock": pairs.get(HARD_ROCK), "consensus_p1": consensus_p1(refs)}
 
 
 # ------------------------------------------------------------------ bulk sweeps (all matches, one book per credit)
@@ -286,7 +290,7 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
     if not api_key():
         return {"swept": False, "why": "no key"}
     last = latest_sweep(db)
-    gap = NEED_GAP_MIN if need else sweep_minutes()
+    gap = min(NEED_GAP_MIN, sweep_fresh_minutes()) if need else sweep_minutes()
     if not force and last.get("fetched_at") and \
             now - datetime.fromisoformat(last["fetched_at"]) < timedelta(minutes=gap):
         return {"swept": False, "why": "not due"}
@@ -321,6 +325,11 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
             b = boards.setdefault(fid, {"start": f.get("startTime"), "p1": meta.get("participant1Name", ""),
                                         "p2": meta.get("participant2Name", ""), "books": {}})
             b["books"][slug] = list(pr)
+    if any(not b["p1"] for b in boards.values()):          # a fixture newer than our list: refresh it (miss rule)
+        names = {f["fixtureId"]: f for f in fixtures(db, now, now, miss=True)}
+        for fid, b in boards.items():
+            if not b["p1"] and fid in names:
+                b["p1"], b["p2"] = names[fid].get("participant1Name", ""), names[fid].get("participant2Name", "")
     _put_row(db, "oddspapi_sweep", {"fetched_at": now.isoformat(), "boards": boards, "books": books})
     n_hr = sum(1 for b in boards.values() if HARD_ROCK in b["books"])
     _log_coverage(db, now, books, returned, boards)

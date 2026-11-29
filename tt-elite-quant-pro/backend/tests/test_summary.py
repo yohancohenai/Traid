@@ -46,3 +46,16 @@ def test_sent_once_per_week_on_monday(f, db, monkeypatch):
     assert weekly_summary_job(db, now=monday + timedelta(minutes=30))["sent"] is False
     assert len(sent) == 1 and "Week Nov 23 - Nov 29" in sent[0]
     assert db.query(Alert).filter_by(kind="weekly_summary").count() == 1
+
+
+def test_win_graded_at_hard_rock_price_when_known(f, db):
+    from datetime import timedelta
+    from ttq.core.timeutil import utcnow
+    from ttq.services.summary import grade, log_picks
+    a, b = f.player(), f.player()
+    m = f.match(a, b, at=utcnow() - timedelta(hours=2))
+    m.status, m.winner_id = "FINISHED", a.id
+    db.flush()
+    log_picks(db, [{"match_id": m.id, "side": "p1", "p": 0.6, "min_american": -180, "hr_auto_dec": 1.70}])
+    g = grade(db, utcnow() - timedelta(days=1), utcnow())
+    assert g["wins"] == 1 and abs(g["units"] - 0.70) < 1e-6

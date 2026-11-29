@@ -62,7 +62,11 @@ def grade(db: Session, since: datetime, until: datetime) -> dict:
         prob_sum += float(pk.get("p") or 0)
         if m.winner_id == picked:
             wins += 1
-            units += american_to_decimal(pk["min_american"]) - 1
+            if pk.get("hr_action") == "bet" and pk.get("hr_price"):      # the price you actually took
+                paid = american_to_decimal(pk["hr_price"])
+            else:                                                       # Hard Rock's price when sent, else the floor
+                paid = pk.get("hr_auto_dec") or american_to_decimal(pk["min_american"])
+            units += paid - 1
         else:
             losses += 1
             units -= 1

@@ -6,6 +6,7 @@ the user uploads a screenshot and the normal scanner runs.
 """
 from __future__ import annotations
 
+import logging
 import math
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -17,6 +18,8 @@ from ttq.core.config import get_settings
 from ttq.core.timeutil import as_utc, utcnow
 from ttq.models import AppSetting, Match
 from ttq.odds.math import american_to_decimal
+
+log = logging.getLogger(__name__)
 from ttq.services.app_settings import QUALITY_ORDER, get_filters, get_setting
 from ttq.services.modeling import latest_prediction
 
@@ -219,7 +222,7 @@ def _sides(pred, p_fav: float, fav_side: str) -> list[tuple[str, float, float]]:
 
 
 def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, pred=None,
-                       F: dict | None = None, allow_no_hr: bool = True) -> tuple[bool, dict]:
+                       F: dict | None = None, allow_no_hr: bool = True, model_min_p: float | None = None) -> tuple[bool, dict]:
     """A pick is sent only when the live market confirms a mispriced Hard Rock line:
     Hard Rock's price is in the -200..+200 band, the model has >= min_ev at that price (and >= min_ev_low at the low
     end of its range), and the consensus of the other books also says +EV. Either side of the match can qualify;
@@ -238,7 +241,7 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
     if not hr:
         import os
         if allow_no_hr and os.environ.get("ODDSPAPI_NO_HR_PICKS", "0") == "1":
-            return _decide_without_hr(p, side, pred, cons_p1, mk, F, info)
+            return _decide_without_hr(p, side, pred, cons_p1, mk, F, info, model_min_p)
         info["reason"] = "Hard Rock hasn't listed it yet"
         info["hr_missing"] = True
         return False, info
@@ -266,7 +269,7 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
         #     Hard Rock's price, still +EV at the cautious end of its range, and the market isn't clearly against it.
         mk_line = row["market_ev_at_hr"] >= HR_MIN_EDGE and row["blend_ev_at_hr"] >= HR_MIN_EDGE \
             and row["model_ev_at_hr"] >= MODEL_MAX_AGAINST
-        model_edge = mp >= MODEL_PICK_MIN_P and row["model_ev_at_hr"] >= F["min_ev"] and lo * dec - 1 >= F["min_ev_low"] \
+        model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= F["min_ev"] and lo * dec - 1 >= F["min_ev_low"] \
             and row["market_ev_at_hr"] >= MARKET_MAX_AGAINST
         if not (mk_line or model_edge):
             notes.append(f"{sd} {row['hr_american']:+d}: model {mp:.0%} ({row['model_ev_at_hr']:+.1%}), "
@@ -299,7 +302,8 @@ REACH = 1.10          # Hard Rock lags the market; ask at most 10% above what th
 BLEND_MIN_EV = 0.02   # edge required at the minimum price, vs the model/market blend
 
 
-def _decide_without_hr(p: float, side: str, pred, cons_p1: float, mk: dict, F: dict, info: dict) -> tuple[bool, dict]:
+def _decide_without_hr(p: float, side: str, pred, cons_p1: float, mk: dict, F: dict, info: dict,
+                       model_min_p: float | None = None) -> tuple[bool, dict]:
     """No Hard Rock price at the last sweep. Pick the side both the model and the market make the favourite (model
     60%+ is checked upstream), estimate its chance as the average of model and market (markets are usually the
     better single estimate, the model adds its own information), and send the minimum Hard Rock price that gives
@@ -316,7 +320,7 @@ def _decide_without_hr(p: float, side: str, pred, cons_p1: float, mk: dict, F: d
         offered = max([(a if sd == "p1" else b) for a, b in refs.values()] or [0])
         pb = (mp + cons) / 2
         need_d = max((1 + BLEND_MIN_EV) / pb, PRICE_MIN)
-        if mp >= MODEL_PICK_MIN_P:         # model-edge route: the model's own minimum, if the market isn't against it
+        if mp >= (model_min_p or MODEL_PICK_MIN_P):         # model-edge route: the model's own minimum, if the market isn't against it
             t = side_target(mp, lo, F)
             if t:
                 need_d = min(need_d, max(t, (1 + MARKET_MAX_AGAINST) / cons, PRICE_MIN))
@@ -337,6 +341,22 @@ def _decide_without_hr(p: float, side: str, pred, cons_p1: float, mk: dict, F: d
     info.update(best)
     info["reason"] = "model and market agree; bet only if Hard Rock is at or above the minimum (misplaced line)"
     return True, info
+
+
+def qualifying_floor(info: dict, pred, F: dict, model_min_p: float | None = None) -> float:
+    """Lowest decimal price at which a real-Hard-Rock pick still passes ITS OWN route (every threshold of it),
+    never below the -200 band. Used for the 'Bet only if Hard Rock odds >=' line."""
+    cons, mp = info["consensus_p"], info.get("model_p", info["p"])
+    pb = (mp + cons) / 2
+    floors = []
+    if info.get("why") in ("misplaced line", "both"):
+        floors.append(max((1 + HR_MIN_EDGE) / cons, (1 + HR_MIN_EDGE) / pb, (1 + MODEL_MAX_AGAINST) / mp, PRICE_MIN))
+    if info.get("why") in ("model edge", "both") and pred is not None:
+        lo = pred.p1_ci_low if info["side"] == "p1" else 1 - pred.p1_ci_high
+        t = max((1 + F["min_ev"]) / mp, (1 + F["min_ev_low"]) / max(lo, 1e-6))
+        floors.append(max(t, (1 + MARKET_MAX_AGAINST) / cons, PRICE_MIN))
+    f = min(floors) if floors else info["hr_decimal"]
+    return min(f, info["hr_decimal"]) if info.get("hr_decimal") else f
 
 
 def clv_record(db: Session) -> tuple[int, float | None]:
@@ -428,7 +448,9 @@ def picks_job(db: Session) -> dict:
     except Exception as e:  # noqa
         swept = {"swept": False, "why": f"error {e.__class__.__name__}"}
     now = utcnow()
-    for pk in build_picks(db, stats=stats, max_minutes=MARKET_WINDOW_MIN, any_match=True):
+    min_p = max(MODEL_PICK_MIN_P - 0.02, float(get_setting(db, "alerts").get("picks_min_prob", MODEL_PICK_MIN_P)))
+    def _one_pick(pk):
+        nonlocal swept, resweep_tried
         m = pk["match"]
         names = (m.player1.canonical_name, m.player2.canonical_name, m.scheduled_at)
         try:
@@ -441,52 +463,53 @@ def picks_job(db: Session) -> dict:
                     mk = from_sweep(db, *names)
         except Exception:  # noqa
             mk = {"status": "error"}
-        send, info = decide_with_market(pk["side"], pk["p"], pk["min_american"], mk, pk["pred"], get_filters(db, False))
+        send, info = decide_with_market(pk["side"], pk["p"], pk["min_american"], mk, pk["pred"], get_filters(db, False),
+                                        model_min_p=min_p)
         mins_left = (as_utc(m.scheduled_at) - now).total_seconds() / 60
         if (info.get("market") in ("no fresh sweep", "not in sweep", "error") or info.get("hr_missing")) and mins_left > 12:
             unmark.append(m.id)             # nothing decided yet: look again on a later run / sweep
-            continue
+            return
         if send and info.get("hr_listed") is False and VERIFY_HR:
             # Pre-qualified on DraftKings. Confirm with Hard Rock's real price (1 credit, all books) shortly before
             # start, and send only if Hard Rock itself is mispriced: every pick carries the real Hard Rock line.
             if mins_left > VERIFY_LEAD_MIN:
                 unmark.append(m.id)
-                continue
+                return
             from ttq.providers.oddspapi import market_check
             try:
                 mk = market_check(db, *names) or {"status": "error"}
             except Exception:  # noqa
                 mk = {"status": "error"}
-            if mk.get("status") == "no_budget" and mins_left > 12:
+            if mk.get("status") in ("no_budget", "error", "no_fixture") and mins_left > 12:
                 unmark.append(m.id)
-                continue
-            pre_cons = info.get("consensus_p")          # fair chance of our side at the earlier screen
+                return
+            pre_cons = info.get("consensus_p")          # fair chance of our side at the earlier screen (DraftKings)
             pre_side = info.get("side")
+            dk_now = (mk.get("refs") or {}).get("draftkings")
             send, info = decide_with_market(pk["side"], pk["p"], pk["min_american"], mk, pk["pred"],
-                                            get_filters(db, False), allow_no_hr=False)
+                                            get_filters(db, False), allow_no_hr=False, model_min_p=min_p)
             info["verified"] = True
             # Integrity guard: a sharp move against our side since the screen (e.g. +8 points the other way) is the
             # classic match-fixing / injury signal in these leagues. Skip it.
-            if send and pre_cons is not None and info.get("side") == pre_side and info.get("consensus_p") is not None \
-                    and pre_cons - info["consensus_p"] > INTEGRITY_MOVE:
-                send = False
-                info["reason"] = (f"line moved sharply against {pre_side} ({pre_cons:.0%} -> {info['consensus_p']:.0%}); "
-                                  "possible integrity issue, skipped")
+            if pre_cons is not None and pre_side:
+                if dk_now:                               # same book as the screen: apples to apples
+                    a, b = dk_now
+                    now_p1 = (1 / a) / (1 / a + 1 / b)
+                else:
+                    now_p1 = mk.get("consensus_p1")
+                if now_p1 is not None:
+                    now_side = now_p1 if pre_side == "p1" else 1 - now_p1
+                    if pre_cons - now_side > INTEGRITY_MOVE:
+                        send = False
+                        info["reason"] = (f"line moved sharply against {pre_side} ({pre_cons:.0%} -> {now_side:.0%}); "
+                                          "possible integrity issue, skipped")
             if info.get("hr_missing"):
                 info["reason"] = "Hard Rock isn't offering this match (checked live), so no pick"
         if send and info.get("hr_listed") is False:
             pk = {**pk, "side": info["side"], "p": info["p"], "min_american": info["min_american"]}
         elif send:          # real Hard Rock line: the floor is the lowest price at which the pick still qualifies
-            floors = []
-            if info.get("why") in ("misplaced line", "both"):
-                floors.append((1 + HR_MIN_EDGE) / info["consensus_p"])
-            if info.get("why") in ("model edge", "both"):
-                lo = pk["pred"].p1_ci_low if info["side"] == "p1" else 1 - pk["pred"].p1_ci_high
-                t = side_target(info["model_p"], lo, get_filters(db, False))
-                if t:
-                    floors.append(max(t, (1 + MARKET_MAX_AGAINST) / info["consensus_p"]))
             pk = {**pk, "side": info["side"], "p": info["p"],
-                  "min_american": round_up_american(min(floors) if floors else info["hr_decimal"])}
+                  "min_american": round_up_american(qualifying_floor(info, pk["pred"], get_filters(db, False), min_p))}
         info["units"] = suggested_units(db, info.get("market_ev_at_hr"), info.get("hr_decimal"))
         name = m.player1.canonical_name if pk["side"] == "p1" else m.player2.canonical_name
         _log_market_check(db, {"at": utcnow().isoformat(), "match_id": m.id, "match": f"{m.player1.canonical_name} vs "
@@ -494,7 +517,7 @@ def picks_job(db: Session) -> dict:
                                "min_american": pk["min_american"], "sent": send, **info})
         if not send:
             skipped.append({"match_id": m.id, "reason": info.get("reason")})
-            continue
+            return
         title, body = conditional_pick_text(db, m, pk["pred"], pk["side"], pk["p"], pk["min_american"], info)
         a = raise_alert(db, "pick", title, body, f"pick:{m.id}", "INFO", False, rate_limited=False)
         out.append({"match_id": m.id, "side": pk["side"], "min": pk["min_american"], "market": info.get("market"),
@@ -504,6 +527,14 @@ def picks_job(db: Session) -> dict:
                        "hr_auto": info.get("hr_american"), "hr_auto_dec": info.get("hr_decimal"),
                        "consensus_p": info.get("consensus_p"), "books": info.get("books"), "units": info["units"],
                        "fixture_id": (mk or {}).get("fixture_id"), "flipped": (mk or {}).get("flipped")})
+
+    for pk in build_picks(db, stats=stats, max_minutes=MARKET_WINDOW_MIN, any_match=True):
+        try:
+            _one_pick(pk)
+        except Exception as e:  # noqa  one bad match must never roll back the run (re-sent picks, lost credit counts)
+            log.exception("pick evaluation failed")
+            skipped.append({"match_id": pk["match"].id, "reason": f"error {e.__class__.__name__}"})
+            unmark.append(pk["match"].id)
     if logged:
         log_picks(db, logged)
     if unmark:
