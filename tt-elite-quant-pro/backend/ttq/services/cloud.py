@@ -94,4 +94,39 @@ def cloud_cycle(window_minutes: int = 35, min_minutes: int = 10, hold_minutes: f
                                "ORDER BY 2 DESC LIMIT 6")).all()
         return {r[0]: f"{r[1] / 1e6:.0f} MB" for r in rows}
     out["db_size"] = jobs.run_job("db_size", db_size)
+    out["health"] = jobs.run_job("health", health_check)
+    return out
+
+
+def health_check(db, now=None) -> dict:
+    """Failed jobs in the last 24 h, plus a Telegram warning (at most every 6 h) if something keeps failing or
+    results stop arriving, so a silent breakdown never goes unnoticed."""
+    from datetime import timedelta
+    from ttq.core.timeutil import utcnow
+    from ttq.models import AppSetting, JobRun, Match
+    now = now or utcnow()
+    rows = db.execute(select(JobRun.job, func.count()).where(JobRun.ok.is_(False),
+                      JobRun.started_at >= now - timedelta(hours=24)).group_by(JobRun.job)).all()
+    failed = {j: n for j, n in rows}
+    last_hour = dict(db.execute(select(JobRun.job, func.count()).where(JobRun.ok.is_(False),
+                     JobRun.started_at >= now - timedelta(hours=1)).group_by(JobRun.job)).all())
+    newest = db.scalar(select(func.max(Match.scheduled_at)).where(Match.is_demo.is_(False), Match.status == "FINISHED"))
+    stale = newest is None or now - newest > timedelta(hours=3)
+    problems = [f"{j} failed {n}x in the last hour" for j, n in last_hour.items() if n >= 3]
+    if stale:
+        problems.append("no new official results for 3+ hours")
+    out = {"failed_24h": failed, "problems": problems}
+    if problems:
+        row = db.get(AppSetting, "health_alert_last")
+        last = row.value.get("at") if row else None
+        from datetime import datetime
+        if not last or now - datetime.fromisoformat(last) > timedelta(hours=6):
+            from ttq.services.alerts import raise_alert
+            raise_alert(db, "health", "TT bot health warning", "\n".join(problems) + "\nI'll look into it.",
+                        f"health:{now:%Y%m%d%H}", "WARNING", False, rate_limited=False)
+            if row:
+                row.value = {"at": now.isoformat()}
+            else:
+                db.add(AppSetting(key="health_alert_last", value={"at": now.isoformat()}))
+            out["alerted"] = True
     return out
