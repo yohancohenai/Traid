@@ -40,8 +40,21 @@ def api_key() -> str:
     return os.environ.get("ODDSPAPI_KEY", "")
 
 
+def boost_on(now: datetime | None = None) -> bool:
+    """Full-coverage window (ODDSPAPI_BOOST_UNTIL, UTC ISO): Hard Rock + DraftKings boards for every match,
+    swept every ODDSPAPI_BOOST_SWEEP_MINUTES, with a higher daily cap. Switches itself off afterwards."""
+    until = os.environ.get("ODDSPAPI_BOOST_UNTIL", "")
+    if not until:
+        return False
+    try:
+        return (now or utcnow()) < datetime.fromisoformat(until.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+
+
 def caps() -> tuple[int, int]:
-    return int(os.environ.get("ODDSPAPI_DAILY_CAP", "7")), int(os.environ.get("ODDSPAPI_MONTHLY_CAP", "240"))
+    daily = int(os.environ.get("ODDSPAPI_BOOST_DAILY_CAP" if boost_on() else "ODDSPAPI_DAILY_CAP", "7"))
+    return daily, int(os.environ.get("ODDSPAPI_MONTHLY_CAP", "240"))
 
 
 # ------------------------------------------------------------------ budget
@@ -245,11 +258,15 @@ def ref_books() -> list[str]:
 
 
 def sweep_minutes() -> int:
+    if boost_on():
+        return int(os.environ.get("ODDSPAPI_BOOST_SWEEP_MINUTES", "75"))
     return int(os.environ.get("ODDSPAPI_SWEEP_MINUTES", "420"))
 
 
 def sweep_fresh_minutes() -> int:
     """How long a board counts as live prices (Hard Rock moves; keep it short)."""
+    if boost_on():
+        return int(os.environ.get("ODDSPAPI_BOOST_SWEEP_MINUTES", "75")) + 10
     return int(os.environ.get("ODDSPAPI_FRESH_MINUTES", "50"))
 
 
@@ -296,7 +313,7 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
         return {"swept": False, "why": "not due"}
     # Hard Rock coverage of TT Elite on OddsPapi is patchy: "alt" adds it on every other sweep to measure when (how
     # long before start) Hard Rock prices appear, without halving the number of market sweeps.
-    mode = os.environ.get("ODDSPAPI_SWEEP_HARDROCK", "1")
+    mode = "1" if boost_on(now) else os.environ.get("ODDSPAPI_SWEEP_HARDROCK", "1")
     with_hr = mode == "1" or (mode == "alt" and HARD_ROCK not in (last.get("books") or []))
     books = ([HARD_ROCK] if with_hr else []) + ref_books()
     cache = _get_row(db, "oddspapi_fixtures")

@@ -302,3 +302,14 @@ def test_floor_never_below_band_and_still_qualifies():
     info = {"why": "misplaced line", "side": "p1", "p": 0.64, "model_p": 0.62, "consensus_p": 0.66, "hr_decimal": 1.70}
     f = qualifying_floor(info, _Pred(0.62, 0.58, 0.66), F)
     assert 0.66 * f - 1 >= 0.02 - 1e-9 and 0.64 * f - 1 >= 0.02 - 1e-9 and 0.62 * f - 1 >= -0.03 - 1e-9
+
+
+def test_boost_window_switches_settings_and_turns_itself_off(monkeypatch):
+    from datetime import timedelta
+    monkeypatch.setenv("ODDSPAPI_DAILY_CAP", "8")
+    monkeypatch.setenv("ODDSPAPI_BOOST_DAILY_CAP", "45")
+    monkeypatch.setenv("ODDSPAPI_SWEEP_MINUTES", "100000")
+    monkeypatch.setenv("ODDSPAPI_BOOST_UNTIL", (utcnow() + timedelta(hours=1)).isoformat())
+    assert op.boost_on() and op.caps()[0] == 45 and op.sweep_minutes() == 75
+    monkeypatch.setenv("ODDSPAPI_BOOST_UNTIL", (utcnow() - timedelta(hours=1)).isoformat())
+    assert not op.boost_on() and op.caps()[0] == 8 and op.sweep_minutes() == 100000
