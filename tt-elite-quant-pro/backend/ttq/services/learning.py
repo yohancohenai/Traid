@@ -90,12 +90,23 @@ def prune(db: Session, keep_days: int = 2, keep_pred_hours: int = 6) -> dict:
     raw = db.execute(delete(RawObservation).where(
         RawObservation.fetched_at < utcnow() - timedelta(hours=12),     # raw logs are only for short-term audit
         ~exists().where(OddsQuote.raw_observation_id == RawObservation.id)).execution_options(synchronize_session=False))
+    # Back-test predictions are re-written on every retrain; only the champion's and the latest run's are used.
+    from ttq.models import ModelVersion
+    keep_ids = set(db.scalars(select(ModelVersion.id).where(ModelVersion.status == "CHAMPION")).all())
+    latest_versions = [v for (v,) in db.execute(select(ModelVersion.version).distinct()
+                                               .order_by(ModelVersion.version.desc()).limit(2)).all()]
+    keep_ids |= set(db.scalars(select(ModelVersion.id).where(ModelVersion.version.in_(latest_versions))).all())
+    bt = db.execute(delete(Prediction).where(Prediction.is_backtest.is_(True),
+                                             Prediction.model_version_id.notin_(keep_ids) if keep_ids else True,
+                                             ~exists().where(Recommendation.prediction_id == Prediction.id))
+                    .execution_options(synchronize_session=False)) if keep_ids else None
     # The feature snapshot (large JSON) is only needed before a match; learning uses the probability alone.
     fin = select(Match.id).where(Match.status != "SCHEDULED", Match.scheduled_at < utcnow() - timedelta(hours=12))
     slim = db.execute(update(Prediction).where(Prediction.match_id.in_(fin), Prediction.features != {})
                       .values(features={}, scorelines={}).execution_options(synchronize_session=False))
     return {"recommendations_deleted": r.rowcount, "predictions_deleted": p.rowcount, "raw_deleted": raw.rowcount,
-            "predictions_slimmed": slim.rowcount, "artifacts_deleted": prune_artifacts(db)}
+            "predictions_slimmed": slim.rowcount, "backtest_deleted": bt.rowcount if bt is not None else 0,
+            "artifacts_deleted": prune_artifacts(db)}
 
 
 def prune_artifacts(db: Session, keep_latest: int = 2) -> int:

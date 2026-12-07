@@ -91,3 +91,21 @@ def test_prune_artifacts_keeps_champion_and_latest(db, tmp_path, monkeypatch):
     db.flush()
     assert prune_artifacts(db) == 2
     assert [p.exists() for p in paths] == [True, False, False, True, True]
+
+
+def test_prune_drops_old_backtest_predictions(f, db):
+    from ttq.models import ModelVersion, Prediction
+    a, b = f.player(), f.player()
+    m = f.match(a, b)
+    vids = []
+    for i, st in enumerate(["CANDIDATE", "CHAMPION", "CANDIDATE", "CANDIDATE"]):
+        mv = ModelVersion(name="m", kind="k", version=f"2026120{i}", status=st, params={}, features=[], metrics={},
+                          splits={}, is_demo=False)
+        db.add(mv); db.flush(); vids.append(mv.id)
+        f.prediction(m, p1=0.6, lo=0.5, hi=0.7)
+        pr = db.query(Prediction).order_by(Prediction.id.desc()).first()
+        pr.is_backtest, pr.model_version_id = True, mv.id
+    db.flush()
+    r = prune(db)
+    left = {p.model_version_id for p in db.query(Prediction).filter_by(is_backtest=True)}
+    assert r["backtest_deleted"] == 1 and left == {vids[1], vids[2], vids[3]}
