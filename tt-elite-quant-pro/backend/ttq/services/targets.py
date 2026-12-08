@@ -206,11 +206,12 @@ def build_picks(db: Session, now: datetime | None = None, stats: dict | None = N
 MARKET_DISAGREE = 0.0     # model and market must agree: at Hard Rock's price the consensus of the other books must not say -EV
 HR_OUTLIER = 0.12         # skip if Hard Rock's no-vig chance is 12+ points away from every other book (stale/void line)
 PRICE_MIN, PRICE_MAX = 1.50, 3.00   # only -200 to +200: no -500 favourites (one loss wipes out five wins)
-HR_MIN_EDGE = 0.02        # Hard Rock must pay 2%+ above the fair (no-vig) price of the sharper books
+HR_MIN_EDGE = 0.015       # Hard Rock must pay 1.5%+ above the fair (no-vig) price of the sharper books
 MODEL_MAX_AGAINST = -0.03 # and our model must not say the bet is clearly -EV
-MARKET_MAX_AGAINST = -0.03  # a model-edge pick is allowed unless the other books say it's clearly -EV
+MARKET_MAX_AGAINST = -0.05  # a model-edge pick is allowed unless the other books say it's clearly -EV
 INTEGRITY_MOVE = 0.08      # fair chance dropping 8+ points before the start: skip (fixing/injury signal)
-MODEL_PICK_MIN_P = 0.60     # model-edge picks only where the model is proven calibrated (60%+ favourites)
+MODEL_PICK_MIN_P = 0.58     # model-edge picks only where the model is close to its proven-calibrated zone (60%+)
+MODEL_EDGE_MIN_EV = 0.02    # model-edge picks need 2%+ EV at Hard Rock's price (loosened from 3% for more picks)
 MAX_FAV_TO_CHECK = 0.80   # don't spend a credit on huge favourites: their price can't land in the band
 
 
@@ -269,7 +270,7 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
         #     Hard Rock's price, still +EV at the cautious end of its range, and the market isn't clearly against it.
         mk_line = row["market_ev_at_hr"] >= HR_MIN_EDGE and row["blend_ev_at_hr"] >= HR_MIN_EDGE \
             and row["model_ev_at_hr"] >= MODEL_MAX_AGAINST
-        model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= F["min_ev"] and lo * dec - 1 >= F["min_ev_low"] \
+        model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= MODEL_EDGE_MIN_EV and lo * dec - 1 >= F["min_ev_low"] \
             and row["market_ev_at_hr"] >= MARKET_MAX_AGAINST
         if not (mk_line or model_edge):
             notes.append(f"{sd} {row['hr_american']:+d}: model {mp:.0%} ({row['model_ev_at_hr']:+.1%}), "
@@ -321,7 +322,7 @@ def _decide_without_hr(p: float, side: str, pred, cons_p1: float, mk: dict, F: d
         pb = (mp + cons) / 2
         need_d = max((1 + BLEND_MIN_EV) / pb, PRICE_MIN)
         if mp >= (model_min_p or MODEL_PICK_MIN_P):         # model-edge route: the model's own minimum, if the market isn't against it
-            t = side_target(mp, lo, F)
+            t = side_target(mp, lo, {**F, "min_ev": MODEL_EDGE_MIN_EV})
             if t:
                 need_d = min(need_d, max(t, (1 + MARKET_MAX_AGAINST) / cons, PRICE_MIN))
         am = round_up_american(need_d)
@@ -353,7 +354,7 @@ def qualifying_floor(info: dict, pred, F: dict, model_min_p: float | None = None
         floors.append(max((1 + HR_MIN_EDGE) / cons, (1 + HR_MIN_EDGE) / pb, (1 + MODEL_MAX_AGAINST) / mp, PRICE_MIN))
     if info.get("why") in ("model edge", "both") and pred is not None:
         lo = pred.p1_ci_low if info["side"] == "p1" else 1 - pred.p1_ci_high
-        t = max((1 + F["min_ev"]) / mp, (1 + F["min_ev_low"]) / max(lo, 1e-6))
+        t = max((1 + MODEL_EDGE_MIN_EV) / mp, (1 + F["min_ev_low"]) / max(lo, 1e-6))
         floors.append(max(t, (1 + MARKET_MAX_AGAINST) / cons, PRICE_MIN))
     f = min(floors) if floors else info["hr_decimal"]
     return min(f, info["hr_decimal"]) if info.get("hr_decimal") else f
@@ -448,7 +449,7 @@ def picks_job(db: Session) -> dict:
     except Exception as e:  # noqa
         swept = {"swept": False, "why": f"error {e.__class__.__name__}"}
     now = utcnow()
-    min_p = max(MODEL_PICK_MIN_P - 0.02, float(get_setting(db, "alerts").get("picks_min_prob", MODEL_PICK_MIN_P)))
+    min_p = max(MODEL_PICK_MIN_P, float(get_setting(db, "alerts").get("picks_min_prob", 0.60)) - 0.02)
     def _one_pick(pk):
         nonlocal swept, resweep_tried
         m = pk["match"]

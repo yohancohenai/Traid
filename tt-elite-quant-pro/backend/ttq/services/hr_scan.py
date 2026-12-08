@@ -23,7 +23,7 @@ from ttq.odds.math import american_to_decimal, decimal_to_american
 log = logging.getLogger(__name__)
 
 EDGE_WITH_MARKET = 0.02     # Hard Rock vs the model/market blend
-EDGE_MODEL_ONLY = 0.05      # no market price available: the model alone must see a bigger edge
+EDGE_MODEL_ONLY = 0.04      # no market price available: the model alone must see a bigger edge
 PRICE_MIN, PRICE_MAX = 1.50, 3.00
 MARKET_MAX_AGE_MIN = 180
 
@@ -54,7 +54,7 @@ def evaluate(pred, hr: tuple[float, float], cons_p1: float | None, F: dict | Non
     rows = []
     for sd, mp, lo in (("p1", pred.p1_win, pred.p1_ci_low), ("p2", 1 - pred.p1_win, 1 - pred.p1_ci_high)):
         dec = hr[0] if sd == "p1" else hr[1]
-        ok = PRICE_MIN <= dec <= PRICE_MAX and mp >= (model_min_p or 0.60) and mp * dec - 1 >= EDGE_MODEL_ONLY \
+        ok = PRICE_MIN <= dec <= PRICE_MAX and mp >= (model_min_p or 0.58) and mp * dec - 1 >= EDGE_MODEL_ONLY \
             and lo * dec >= 1.0
         floor = max((1 + EDGE_MODEL_ONLY) / mp, 1 / max(lo, 1e-6), PRICE_MIN)
         rows.append({"side": sd, "p": round(mp, 4), "model_p": round(mp, 4), "consensus_p": None,
@@ -96,7 +96,7 @@ def scan_image(db: Session, image: bytes, now=None) -> dict:
             mk = None
         cons = mk.get("consensus_p1") if mk and mk.get("status") == "ok" else None
         from ttq.services.app_settings import get_filters, get_setting
-        min_p = max(0.58, float(get_setting(db, "alerts").get("picks_min_prob", 0.60)))
+        min_p = max(0.58, float(get_setting(db, "alerts").get("picks_min_prob", 0.60)) - 0.02)
         r = evaluate(pred, hr, cons, get_filters(db, False), min_p)
         r.update({"match": m, "pred": pred, "books": (mk or {}).get("books") if cons is not None else 0})
         (out["value"] if r["value"] else out["no_value"]).append(r)

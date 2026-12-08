@@ -301,7 +301,7 @@ def test_floor_never_below_band_and_still_qualifies():
     # at its own floor the pick must still pass every rule of its route
     info = {"why": "misplaced line", "side": "p1", "p": 0.64, "model_p": 0.62, "consensus_p": 0.66, "hr_decimal": 1.70}
     f = qualifying_floor(info, _Pred(0.62, 0.58, 0.66), F)
-    assert 0.66 * f - 1 >= 0.02 - 1e-9 and 0.64 * f - 1 >= 0.02 - 1e-9 and 0.62 * f - 1 >= -0.03 - 1e-9
+    assert 0.66 * f - 1 >= 0.015 - 1e-9 and 0.64 * f - 1 >= 0.015 - 1e-9 and 0.62 * f - 1 >= -0.03 - 1e-9
 
 
 def test_boost_window_switches_settings_and_turns_itself_off(monkeypatch):

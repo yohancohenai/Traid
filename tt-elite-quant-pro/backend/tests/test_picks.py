@@ -85,7 +85,7 @@ def test_message_layout(f, db):
                          "Odds: 2.35 (+135) | Prob: 58.8% | EV: 38.2%"]
     assert lines[4] == "Match: Nov 23, 7:10 PM ET"
     assert lines[5] == "Model: dyn_elo_20261123162333 (2026-11-23)"
-    assert lines[6].startswith("Ruleset: EV>=")
+    assert lines[6].startswith("Ruleset: model edge EV>=")
     assert lines[-1] == "Bet only if Hard Rock odds >= +135 (2.35)"
 
 

@@ -91,7 +91,7 @@ def conditional_pick_text(db: Session, m: Match, pred: Prediction, side: str, p:
         f"Units: {float(market.get('units') or alerts.get('units_per_bet', 1.0)):.1f}",
         f"Match: {_match_time(db, m)}",
         f"Model: {_model_line(db, pred)}",
-        f"Ruleset: EV>={F['min_ev']:.0%}, edge>={F['min_edge']:.0%}, EV@low>={F['min_ev_low']:.0%} ({ruleset_date})",
+        "Ruleset: model edge EV>=2% (58%+ favourite, +EV at low end) or Hard Rock 1.5%+ over fair; -200..+200",
     ]
     lines.append(split_line)
     if p >= 0.5:      # set handicap: calibrated on real results (see services/set_markets.py)
