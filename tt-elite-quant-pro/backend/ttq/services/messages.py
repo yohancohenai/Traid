@@ -74,15 +74,16 @@ def conditional_pick_text(db: Session, m: Match, pred: Prediction, side: str, p:
     ruleset_date = (F.get("selected_by") or "default").replace("calib-period grid ", "calib ")
     market = market or {}
     hr_am, hr_dec = market.get("hr_american"), market.get("hr_decimal")
-    if hr_am is not None:      # real Hard Rock price from the live board
-        odds_line = f"Odds: {hr_dec:.2f} ({hr_am:+d}) Hard Rock now | Prob: {p:.1%} | EV: {p * hr_dec - 1:.1%}"
+    venue = market.get("venue") or "Hard Rock"
+    if hr_am is not None:      # real price from the live board at the place to bet
+        odds_line = f"Odds: {hr_dec:.2f} ({hr_am:+d}) {venue} now | Prob: {p:.1%} | EV: {p * hr_dec - 1:.1%}"
     else:
         odds_line = f"Odds: {dec:.2f} ({min_american:+d}) | Prob: {p:.1%} | EV: {p * dec - 1:.1%}"
     mp, cp = market.get("model_p"), market.get("consensus_p")
     if mp is None:
         mp = pred.p1_win if side == "p1" else 1 - pred.p1_win
     price = hr_dec if hr_am is not None else dec
-    hr_imp = f" | Hard Rock implies {1 / price:.1%}" if hr_am is not None else ""
+    hr_imp = f" | {market.get('venue') or 'Hard Rock'} implies {1 / price:.1%}" if hr_am is not None else ""
     split_line = f"Bot model: {mp:.1%}" + (f" | Other books (fair): {cp:.1%}" if cp else "") + hr_imp
     lines = [
         f"{m.player1.canonical_name} vs {m.player2.canonical_name}",
@@ -91,7 +92,7 @@ def conditional_pick_text(db: Session, m: Match, pred: Prediction, side: str, p:
         f"Units: {float(market.get('units') or alerts.get('units_per_bet', 1.0)):.1f}",
         f"Match: {_match_time(db, m)}",
         f"Model: {_model_line(db, pred)}",
-        "Ruleset: model edge EV>=2% (58%+ favourite, +EV at low end) or Hard Rock 1.5%+ over fair; -200..+200",
+        "Ruleset: model edge EV>=2% (58%+ favourite, +EV at low end) or book 1.5%+ over fair; -200..+200",
     ]
     lines.append(split_line)
     if p >= 0.5:      # set handicap: calibrated on real results (see services/set_markets.py)
@@ -112,6 +113,11 @@ def conditional_pick_text(db: Session, m: Match, pred: Prediction, side: str, p:
         lines.append(f"Best price at other books: {am:+d} ({bk}); fair price uses all {market.get('books')} books")
     if market.get("hr_listed") is False:
         lines.append("Hard Rock: not listed at last check. Open the app and compare with the line below")
-    lines += ["", f"Bet only if Hard Rock odds >= {min_american:+d} ({dec:.2f})"]
+    venue = market.get("venue") or "Hard Rock"
+    if venue == "DraftKings Predictions":   # contracts pay $1: price in cents = 100 / decimal odds
+        lines += ["", f"Bet at: DraftKings Predictions | buy YES on {pick} at {100 / dec:.0f}¢ or less "
+                      f"(= {min_american:+d}, {dec:.2f})"]
+    else:
+        lines += ["", f"Bet only if Hard Rock odds >= {min_american:+d} ({dec:.2f})"]
     body = "\n".join(lines)
     return "New Bet Recommendation", body

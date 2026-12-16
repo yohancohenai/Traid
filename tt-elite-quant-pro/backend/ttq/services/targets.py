@@ -210,6 +210,7 @@ HR_MIN_EDGE = 0.015       # Hard Rock must pay 1.5%+ above the fair (no-vig) pri
 MODEL_MAX_AGAINST = -0.03 # and our model must not say the bet is clearly -EV
 MARKET_MAX_AGAINST = -0.05  # a model-edge pick is allowed unless the other books say it's clearly -EV
 INTEGRITY_MOVE = 0.08      # fair chance dropping 8+ points before the start: skip (fixing/injury signal)
+BET_VENUES = [("draftkings-predictions", "DraftKings Predictions")]   # besides Hard Rock (OddsPapi slugs)
 MODEL_PICK_MIN_P = 0.58     # model-edge picks only where the model is close to its proven-calibrated zone (60%+)
 MODEL_EDGE_MIN_EV = 0.02    # model-edge picks need 2%+ EV at Hard Rock's price (loosened from 3% for more picks)
 MAX_FAV_TO_CHECK = 0.80   # don't spend a credit on huge favourites: their price can't land in the band
@@ -239,63 +240,76 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
         info["reason"] = "too few books for a fair price"
         return False, info
     F = F or {"min_ev": 0.03, "min_ev_low": 0.0}
-    if not hr:
+    from ttq.odds.math import decimal_to_american
+    refs = mk.get("refs") or {}
+    venues = []                                   # places the user can actually bet, with their two prices
+    if hr:
+        hr_novig_p1 = (1 / hr[0]) / (1 / hr[0] + 1 / hr[1])
+        if abs(hr_novig_p1 - cons_p1) > HR_OUTLIER:
+            info["hr_outlier"] = (f"Hard Rock's line ({hr_novig_p1:.0%}) is far from every other book ({cons_p1:.0%}); "
+                                  "possible stale or void line")
+        else:
+            venues.append(("Hard Rock", tuple(hr)))
+    for slug, label in BET_VENUES:
+        if refs.get(slug):
+            venues.append((label, tuple(refs[slug])))
+    if not venues:
+        if info.get("hr_outlier"):
+            info["reason"] = info["hr_outlier"]
+            return False, info
         import os
         if allow_no_hr and os.environ.get("ODDSPAPI_NO_HR_PICKS", "0") == "1":
             return _decide_without_hr(p, side, pred, cons_p1, mk, F, info, model_min_p)
         info["reason"] = "Hard Rock hasn't listed it yet"
         info["hr_missing"] = True
         return False, info
-    from ttq.odds.math import decimal_to_american
-    hr_novig_p1 = (1 / hr[0]) / (1 / hr[0] + 1 / hr[1])
-    if abs(hr_novig_p1 - cons_p1) > HR_OUTLIER:
-        info["reason"] = (f"Hard Rock's line ({hr_novig_p1:.0%}) is far from every other book ({cons_p1:.0%}); "
-                          "possible stale or void line")
-        return False, info
     sides = _sides(pred, p, side) if pred is not None else [(side, p, p)]
     best, notes = None, []
-    for sd, mp, lo in sides:
-        dec = hr[0] if sd == "p1" else hr[1]
-        cons = cons_p1 if sd == "p1" else 1 - cons_p1
-        pb = (mp + cons) / 2
-        row = {"side": sd, "p": round(pb, 4), "model_p": round(mp, 4), "hr_american": decimal_to_american(dec),
-               "hr_decimal": round(dec, 3), "consensus_p": round(cons, 4), "model_ev_at_hr": round(mp * dec - 1, 4),
-               "blend_ev_at_hr": round(pb * dec - 1, 4), "market_ev_at_hr": round(cons * dec - 1, 4)}
-        if not (PRICE_MIN <= dec <= PRICE_MAX):
-            notes.append(f"{sd} {row['hr_american']:+d} outside -200..+200")
-            continue
-        # Two ways to qualify (both need the -200..+200 band):
-        #  A. misplaced line: Hard Rock pays 2%+ over the other books' fair price and the model doesn't object;
-        #  B. model edge: the model (form, ratings, H2H, sets/points, calibrated for 60%+ favourites) sees 3%+ EV at
-        #     Hard Rock's price, still +EV at the cautious end of its range, and the market isn't clearly against it.
-        mk_line = row["market_ev_at_hr"] >= HR_MIN_EDGE and row["blend_ev_at_hr"] >= HR_MIN_EDGE \
-            and row["model_ev_at_hr"] >= MODEL_MAX_AGAINST
-        model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= MODEL_EDGE_MIN_EV and lo * dec - 1 >= F["min_ev_low"] \
-            and row["market_ev_at_hr"] >= MARKET_MAX_AGAINST
-        if not (mk_line or model_edge):
-            notes.append(f"{sd} {row['hr_american']:+d}: model {mp:.0%} ({row['model_ev_at_hr']:+.1%}), "
-                         f"market fair {decimal_to_american(1 / cons):+d} ({row['market_ev_at_hr']:+.1%})")
-            continue
-        row["why"] = "both" if (mk_line and model_edge) else ("misplaced line" if mk_line else "model edge")
-        score = row["blend_ev_at_hr"]
-        if best is None or score > best["blend_ev_at_hr"]:
-            best = row
+    for venue, prices in venues:
+        for sd, mp, lo in sides:
+            dec = prices[0] if sd == "p1" else prices[1]
+            cons = cons_p1 if sd == "p1" else 1 - cons_p1
+            pb = (mp + cons) / 2
+            row = {"side": sd, "venue": venue, "p": round(pb, 4), "model_p": round(mp, 4),
+                   "hr_american": decimal_to_american(dec), "hr_decimal": round(dec, 3), "consensus_p": round(cons, 4),
+                   "model_ev_at_hr": round(mp * dec - 1, 4), "blend_ev_at_hr": round(pb * dec - 1, 4),
+                   "market_ev_at_hr": round(cons * dec - 1, 4)}
+            if not (PRICE_MIN <= dec <= PRICE_MAX):
+                notes.append(f"{venue} {sd} {row['hr_american']:+d} outside -200..+200")
+                continue
+            # Two ways to qualify (both need the -200..+200 band):
+            #  A. misplaced line: the venue pays 1.5%+ over the other books' fair price, model doesn't object;
+            #  B. model edge: the model sees 2%+ EV at the venue's price, still +EV at the cautious end of its range,
+            #     and the market isn't clearly against it.
+            mk_line = row["market_ev_at_hr"] >= HR_MIN_EDGE and row["blend_ev_at_hr"] >= HR_MIN_EDGE \
+                and row["model_ev_at_hr"] >= MODEL_MAX_AGAINST
+            model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= MODEL_EDGE_MIN_EV \
+                and lo * dec - 1 >= F["min_ev_low"] and row["market_ev_at_hr"] >= MARKET_MAX_AGAINST
+            if not (mk_line or model_edge):
+                notes.append(f"{venue} {sd} {row['hr_american']:+d}: model {mp:.0%} ({row['model_ev_at_hr']:+.1%}), "
+                             f"market fair {decimal_to_american(1 / cons):+d} ({row['market_ev_at_hr']:+.1%})")
+                continue
+            row["why"] = "both" if (mk_line and model_edge) else ("misplaced line" if mk_line else "model edge")
+            if best is None or row["blend_ev_at_hr"] > best["blend_ev_at_hr"]:
+                best = row
     if best is None:
         info["reason"] = "; ".join(notes) or "no side passes"
+        venue, prices = venues[0]
         sd, mp, _ = sides[0] if (pred is None or sides[0][1] >= 0.5) else sides[1]
-        dec = hr[0] if sd == "p1" else hr[1]
-        info.update({"side": sd, "hr_american": decimal_to_american(dec), "hr_decimal": round(dec, 3),
+        dec = prices[0] if sd == "p1" else prices[1]
+        info.update({"side": sd, "venue": venue, "hr_american": decimal_to_american(dec), "hr_decimal": round(dec, 3),
                      "consensus_p": round(cons_p1 if sd == "p1" else 1 - cons_p1, 4),
                      "market_ev_at_hr": round((cons_p1 if sd == "p1" else 1 - cons_p1) * dec - 1, 4)})
         return False, info
     info.update(best)
-    refs = mk.get("refs") or {}
-    if refs:          # the best price anywhere else, for context (the fair price uses every book)
-        bk, pr = max(((k, v[0] if best["side"] == "p1" else v[1]) for k, v in refs.items()), key=lambda x: x[1])
+    others = {k: v for k, v in refs.items() if k not in dict(BET_VENUES)}
+    if others:        # the best price anywhere else, for context
+        bk, pr = max(((k, v[0] if best["side"] == "p1" else v[1]) for k, v in others.items()), key=lambda x: x[1])
         info["best_other"] = [bk, decimal_to_american(pr)]
-    info["reason"] = {"both": "model edge AND misplaced Hard Rock line",
-                      "misplaced line": "misplaced Hard Rock line: pays more than the other books' fair price",
-                      "model edge": "model edge at Hard Rock's price (market not against it)"}[best["why"]]
+    v = best["venue"]
+    info["reason"] = {"both": f"model edge AND misplaced line at {v}",
+                      "misplaced line": f"misplaced line: {v} pays more than the other books' fair price",
+                      "model edge": f"model edge at {v}'s price (market not against it)"}[best["why"]]
     return True, info
 
 

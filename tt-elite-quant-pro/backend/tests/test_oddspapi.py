@@ -344,3 +344,15 @@ def test_boost_reads_books_on_their_own_clock_and_merges(db, monkeypatch):
     assert calls == ["hardrockbet"]
     boards = op.latest_sweep(db)["boards"]
     assert "draftkings" in boards["far"]["books"] and "hardrockbet" in boards["soon"]["books"]
+
+
+def test_draftkings_predictions_is_a_bet_venue_without_hard_rock():
+    pred = _Pred(0.70, 0.64, 0.76)
+    # no Hard Rock; DK Predictions -150 / +125 (fair ~58.6%); model 70% -> model edge at DK Predictions
+    mk = {"status": "ok", "books": 1, "hard_rock": None, "consensus_p1": 0.586,
+          "refs": {"draftkings-predictions": (1.667, 2.25)}}
+    send, info = decide_with_market("p1", 0.70, -150, mk, pred)
+    assert send and info["venue"] == "DraftKings Predictions" and info["why"] == "model edge"
+    # model agrees with the market -> no pick
+    send, _ = decide_with_market("p1", 0.59, -150, mk, _Pred(0.59, 0.55, 0.63))
+    assert not send
