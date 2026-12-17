@@ -153,3 +153,32 @@ def weekly_summary_job(db: Session, now: datetime | None = None, force: bool = F
                 else f"weekly:{week_key}", "INFO", False, rate_limited=False)
     _save(db, "weekly_summary_last", {"week": week_key, "at": now.isoformat()})
     return {"sent": True, "week": week, "all_time": all_time}
+
+
+def recent_results(db: Session, n: int = 12, now: datetime | None = None) -> list[dict]:
+    """The last n picks sent, newest first, with the result: for the run log and quick checks."""
+    from ttq.odds.math import decimal_to_american
+    now = now or utcnow()
+    tz = ZoneInfo(get_setting(db, "display").get("timezone") or get_settings().user_timezone)
+    row = _row(db, "picks_log")
+    items = sorted((row.value if row else {}).items(), key=lambda kv: kv[1].get("sent_at", ""), reverse=True)[:n]
+    out = []
+    for mid, pk in items:
+        m = db.get(Match, int(mid))
+        if m is None:
+            continue
+        picked = m.player1_id if pk["side"] == "p1" else m.player2_id
+        if m.status in ("CANCELLED", "WALKOVER", "RETIRED"):
+            res = "void"
+        elif m.winner_id is None:
+            res = "pending"
+        else:
+            res = "WIN" if m.winner_id == picked else "LOSS"
+        price = pk.get("hr_auto_dec") or american_to_decimal(pk["min_american"])
+        out.append({"sent": datetime.fromisoformat(pk["sent_at"]).astimezone(tz).strftime("%b %d %I:%M %p"),
+                    "pick": pk.get("pick_name") or (m.player1.canonical_name if pk["side"] == "p1"
+                                                    else m.player2.canonical_name),
+                    "vs": m.player2.canonical_name if pk["side"] == "p1" else m.player1.canonical_name,
+                    "price": decimal_to_american(price), "score": f"{m.sets_p1}-{m.sets_p2}" if m.sets_p1 is not None else "",
+                    "result": res, "you": pk.get("hr_action")})
+    return out

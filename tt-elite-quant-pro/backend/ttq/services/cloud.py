@@ -98,6 +98,11 @@ def cloud_cycle(window_minutes: int = 35, min_minutes: int = 10, hold_minutes: f
         return out
     out["db_size"] = jobs.run_job("db_size", db_size)
     out["health"] = jobs.run_job("health", health_check)
+
+    def recent(db):
+        from ttq.services.summary import recent_results
+        return recent_results(db)
+    out["recent_picks"] = jobs.run_job("recent_picks", recent)
     return out
 
 

@@ -59,3 +59,17 @@ def test_win_graded_at_hard_rock_price_when_known(f, db):
     log_picks(db, [{"match_id": m.id, "side": "p1", "p": 0.6, "min_american": -180, "hr_auto_dec": 1.70}])
     g = grade(db, utcnow() - timedelta(days=1), utcnow())
     assert g["wins"] == 1 and abs(g["units"] - 0.70) < 1e-6
+
+
+def test_recent_results_shows_win_loss_pending(f, db):
+    from datetime import timedelta
+    from ttq.core.timeutil import utcnow
+    from ttq.services.summary import log_picks, recent_results
+    a, b, c, d = f.player(), f.player(), f.player(), f.player()
+    m1 = f.match(a, b, at=utcnow() - timedelta(hours=2)); m1.status, m1.winner_id = "FINISHED", a.id
+    m2 = f.match(c, d, at=utcnow() + timedelta(hours=1))
+    db.flush()
+    log_picks(db, [{"match_id": m1.id, "side": "p1", "p": 0.6, "min_american": -150},
+                   {"match_id": m2.id, "side": "p2", "p": 0.6, "min_american": 110}])
+    res = {r["result"] for r in recent_results(db)}
+    assert res == {"WIN", "pending"}
