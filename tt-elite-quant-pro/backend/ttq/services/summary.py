@@ -179,6 +179,8 @@ def recent_results(db: Session, n: int = 12, now: datetime | None = None) -> lis
                     "pick": pk.get("pick_name") or (m.player1.canonical_name if pk["side"] == "p1"
                                                     else m.player2.canonical_name),
                     "vs": m.player2.canonical_name if pk["side"] == "p1" else m.player1.canonical_name,
-                    "price": decimal_to_american(price), "score": f"{m.sets_p1}-{m.sets_p2}" if m.sets_p1 is not None else "",
+                    "price": decimal_to_american(price),
+                    "score": ((f"{m.sets_p1}-{m.sets_p2}" if pk["side"] == "p1" else f"{m.sets_p2}-{m.sets_p1}")
+                              if m.sets_p1 is not None else ""),          # sets from the picked player's side
                     "result": res, "you": pk.get("hr_action")})
     return out
