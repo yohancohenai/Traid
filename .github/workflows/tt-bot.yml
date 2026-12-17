@@ -49,7 +49,7 @@ jobs:
       ODDSPAPI_NO_HR_PICKS: "1"        # step 1: model + DraftKings pre-qualify a match (1 credit covers all matches)
       ODDSPAPI_VERIFY_HR: "1"          # step 2: ~25 min before start, read that match's live board incl. Hard Rock
       ODDSPAPI_VERIFY_LEAD_MINUTES: "25"  #         (1 credit); send only if Hard Rock's real price is mispriced
-      ODDSPAPI_VERIFY_RESERVE: "1"     # sweeps always leave 1 credit for a Hard Rock check
+      ODDSPAPI_VERIFY_RESERVE: "0"     # DK Predictions boards come first; no credit held back
       ODDSPAPI_NEED_GAP_MINUTES: "120"
       ODDSPAPI_REF_BOOKS: "draftkings-predictions"   # DK Predictions lists every TT Elite match ~2 h ahead (~3% margin);
       ODDSPAPI_FRESH_MINUTES: "120"
