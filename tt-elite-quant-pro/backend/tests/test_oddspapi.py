@@ -356,3 +356,13 @@ def test_draftkings_predictions_is_a_bet_venue_without_hard_rock():
     # model agrees with the market -> no pick
     send, _ = decide_with_market("p1", 0.59, -150, mk, _Pred(0.59, 0.55, 0.63))
     assert not send
+
+
+def test_quiet_hours_spend_nothing(db, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setenv("ODDSPAPI_KEY", "k")
+    monkeypatch.setenv("ODDSPAPI_QUIET_HOURS_ET", "1-8")
+    night = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)      # 4 AM ET
+    day = datetime(2026, 12, 17, 18, 0, tzinfo=timezone.utc)       # 1 PM ET
+    assert op.in_quiet_hours(night) and not op.in_quiet_hours(day)
+    assert op.sweep(db, night, need=True)["why"].startswith("quiet hours")

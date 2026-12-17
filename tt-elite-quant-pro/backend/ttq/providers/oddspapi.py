@@ -40,6 +40,21 @@ def api_key() -> str:
     return os.environ.get("ODDSPAPI_KEY", "")
 
 
+def in_quiet_hours(now: datetime | None = None) -> bool:
+    """ODDSPAPI_QUIET_HOURS_ET="1-8": no odds credits spent from 1 AM to 8 AM US Eastern (picks while you sleep
+    can't be bet), so the free daily credits last through the day."""
+    spec = os.environ.get("ODDSPAPI_QUIET_HOURS_ET", "")
+    if not spec:
+        return False
+    try:
+        from zoneinfo import ZoneInfo
+        a, b = (int(x) for x in spec.split("-"))
+        h = (now or utcnow()).astimezone(ZoneInfo("America/New_York")).hour
+        return a <= h < b if a < b else (h >= a or h < b)
+    except Exception:  # noqa
+        return False
+
+
 def boost_on(now: datetime | None = None) -> bool:
     """Full-coverage window (ODDSPAPI_BOOST_UNTIL, UTC ISO): Hard Rock + DraftKings boards for every match,
     swept every ODDSPAPI_BOOST_SWEEP_MINUTES, with a higher daily cap. Switches itself off afterwards."""
@@ -208,6 +223,8 @@ def market_check(db: Session, p1_name: str, p2_name: str, start: datetime, now: 
     now = now or utcnow()
     if not api_key() or as_utc(start) <= now + timedelta(minutes=2):
         return None
+    if in_quiet_hours(now):
+        return {"status": "no_budget"}
     cached = _get_row(db, "oddspapi_fixtures").get("fixtures", [])
     hit = find_fixture(cached, p1_name, p2_name, start)
     if not hit:                                    # only a miss can cost a list request
@@ -307,6 +324,8 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
     if not api_key():
         return {"swept": False, "why": "no key"}
     last = latest_sweep(db)
+    if not force and in_quiet_hours(now):
+        return {"swept": False, "why": "quiet hours (credits saved for the daytime)"}
     boost = boost_on(now)
     book_at = dict(last.get("book_at") or {})
     if boost:
