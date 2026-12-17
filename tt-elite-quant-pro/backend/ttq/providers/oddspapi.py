@@ -350,13 +350,15 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
         with_hr = mode == "1" or (mode == "alt" and HARD_ROCK not in (last.get("books") or []))
         books = ([HARD_ROCK] if with_hr else []) + ref_books()
     cache = _get_row(db, "oddspapi_fixtures")
-    fx_fresh = cache.get("fetched_at") and now - datetime.fromisoformat(cache["fetched_at"]) < FIXTURE_REFRESH
-    cost = len(books) + (0 if fx_fresh else 1)
+    have_list = bool(cache.get("fixtures"))
+    # The fixture list (names) is refreshed only when a board has fixtures it doesn't know (miss rule below), so a
+    # board costs just its books: an old list must never make a sweep unaffordable.
+    cost = len(books) + (0 if have_list else 1)
     reserve = int(os.environ.get("ODDSPAPI_VERIFY_RESERVE", "0")) if need else 0
     if not can_spend(db, cost, now) or usage(db, now)["today"] + cost + reserve > caps()[0]:
         return {"swept": False, "why": f"budget (needs {cost}, keeping {reserve} for Hard Rock checks)"}
-    names = {f["fixtureId"]: f for f in fixtures(db, now + timedelta(hours=2), now)} if not fx_fresh else \
-        {f["fixtureId"]: f for f in cache.get("fixtures", [])}
+    names = {f["fixtureId"]: f for f in cache.get("fixtures", [])} if have_list else \
+        {f["fixtureId"]: f for f in fixtures(db, now + timedelta(hours=2), now)}
     boards: dict[str, dict] = {}
     if boost:                                     # keep the other books' prices for matches not started yet
         for fid, b in (last.get("boards") or {}).items():
@@ -392,6 +394,14 @@ def sweep(db: Session, now: datetime | None = None, force: bool = False, need: b
         book_at[b] = now.isoformat()
     boards = {k: v for k, v in boards.items() if v["books"]}
     all_books = sorted({k for v in boards.values() for k in v["books"]} | set(books))
+    if not boards and sum(returned.values()):      # matches listed but no prices (feed gap): retry in 30 min
+        prev = latest_sweep(db)
+        retry_at = (now - timedelta(minutes=max(0, min(NEED_GAP_MIN, sweep_fresh_minutes()) - 30))).isoformat()
+        _put_row(db, "oddspapi_sweep", {**prev, "fetched_at": min(prev.get("fetched_at") or retry_at, retry_at)
+                                        if prev.get("boards") else retry_at, "book_at": book_at,
+                                        "boards": prev.get("boards", {}), "books": prev.get("books", all_books)})
+        _log_coverage(db, now, books, returned, boards)
+        return {"swept": True, "matches": 0, "with_hard_rock": 0, "credits": cost, "note": "no prices; retry soon"}
     _put_row(db, "oddspapi_sweep", {"fetched_at": now.isoformat(), "boards": boards, "books": all_books,
                                     "book_at": book_at})
     n_hr = sum(1 for b in boards.values() if HARD_ROCK in b["books"])

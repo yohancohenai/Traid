@@ -366,3 +366,30 @@ def test_quiet_hours_spend_nothing(db, monkeypatch):
     day = datetime(2026, 12, 17, 18, 0, tzinfo=timezone.utc)       # 1 PM ET
     assert op.in_quiet_hours(night) and not op.in_quiet_hours(day)
     assert op.sweep(db, night, need=True)["why"].startswith("quiet hours")
+
+
+def test_empty_board_retries_soon_and_old_list_costs_nothing(db, monkeypatch):
+    from datetime import timedelta
+    monkeypatch.setenv("ODDSPAPI_KEY", "k")
+    monkeypatch.setenv("ODDSPAPI_SWEEP_HARDROCK", "0")
+    monkeypatch.setenv("ODDSPAPI_REF_BOOKS", "draftkings-predictions")
+    monkeypatch.setenv("ODDSPAPI_NEED_GAP_MINUTES", "120")
+    monkeypatch.setenv("ODDSPAPI_FRESH_MINUTES", "120")
+    monkeypatch.setattr(op, "NEED_GAP_MIN", 120)
+    monkeypatch.setattr(op, "paced_allowance", lambda cap, now: cap)
+    old = (utcnow() - timedelta(days=3)).isoformat()
+    op._put_row(db, "oddspapi_fixtures", {"fetched_at": old, "fixtures": [{"fixtureId": "f1", "startTime": old,
+                                                                           "participant1Name": "A", "participant2Name": "B"}]})
+    calls = []
+    class R:
+        status_code = 200
+        def json(self):        # listed, but no Winner prices
+            return [{"fixtureId": "f1", "startTime": (utcnow() + timedelta(minutes=40)).isoformat(), "statusId": 0,
+                     "bookmakerOdds": {}}]
+    monkeypatch.setattr(op.httpx, "get", lambda url, params=None, **k: calls.append(url) or R())
+    now = utcnow()
+    r = op.sweep(db, now, need=True)
+    assert r["credits"] == 1 and len(calls) == 1                 # old fixture list did not add a credit
+    assert op.sweep(db, now + timedelta(minutes=10), need=True)["why"] == "not due"
+    op.sweep(db, now + timedelta(minutes=31), need=True)         # retried after ~30 min, not 2 h
+    assert len(calls) == 2
