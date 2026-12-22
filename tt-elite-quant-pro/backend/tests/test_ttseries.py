@@ -152,3 +152,17 @@ def test_ensure_source_survives_concurrent_create(engine):
         assert s.key == "ttseries" and b.query(DataSource).count() == 1
     finally:
         a.close(); b.close()
+
+
+def test_stale_unfinished_tournaments_are_listed(f, db):
+    from datetime import timedelta
+    from ttq.core.timeutil import utcnow
+    from ttq.models import Tournament
+    from ttq.services.jobs import stale_tournament_ids
+    t = Tournament(source_key="ttseries", source_ref="tts-777", name="x", is_demo=False)
+    db.add(t); db.flush()
+    a, b = f.player(), f.player()
+    m = f.match(a, b, at=utcnow() - timedelta(days=3))
+    m.tournament_id = t.id
+    db.flush()
+    assert stale_tournament_ids(db, utcnow()) == [777]

@@ -5,7 +5,7 @@ import logging
 import traceback
 from datetime import timedelta
 
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.orm import Session
 
 from ttq.core.db import session_scope
@@ -81,9 +81,29 @@ def ingest_results_job(db: Session) -> dict:
             if caught_up:
                 out["ttseries_catch_up"] = caught_up
             p.skip_refs = complete_tournament_refs(db, "ttseries")
+            p.stale_tids = stale_tournament_ids(db, now)
             out[p.key] = ingest.ingest_results(db, p, now - timedelta(days=1), now + timedelta(days=2))
         else:
             out[p.key] = ingest.ingest_results(db, p, now - timedelta(days=3), now + timedelta(days=2))
+    return out
+
+
+def stale_tournament_ids(db: Session, now, limit: int = 8) -> list[int]:
+    """tt-series tournaments with matches still SCHEDULED 2 h after their start (up to 10 days back): their
+    results were published after the tournament left the site's front list, so they are re-read by id."""
+    from ttq.models import Tournament
+    rows = db.execute(select(Tournament.source_ref).join(Match, Match.tournament_id == Tournament.id)
+                      .where(Tournament.source_key == "ttseries", Match.is_demo.is_(False),
+                             Match.status.in_(["SCHEDULED", "LIVE"]),
+                             Match.scheduled_at < now - timedelta(hours=2),
+                             Match.scheduled_at > now - timedelta(days=10))
+                      .group_by(Tournament.source_ref).order_by(func.min(Match.scheduled_at).desc()).limit(limit)).all()
+    out = []
+    for (ref,) in rows:
+        try:
+            out.append(int(str(ref).split("-")[-1]))
+        except ValueError:
+            pass
     return out
 
 

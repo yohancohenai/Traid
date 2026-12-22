@@ -283,8 +283,15 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
             #     and the market isn't clearly against it.
             mk_line = row["market_ev_at_hr"] >= HR_MIN_EDGE and row["blend_ev_at_hr"] >= HR_MIN_EDGE \
                 and row["model_ev_at_hr"] >= MODEL_MAX_AGAINST
+            # When the only market price is the venue's own, "the market" at that price is always about minus its
+            # margin (~-6.5% at DraftKings Predictions), so that test would block every pick there. Instead the
+            # average of model and market must still clear the edge: the model has to outweigh the market.
+            slug = dict((lbl, sl) for sl, lbl in BET_VENUES).get(venue)
+            self_ref = slug is not None and set(refs) <= {slug}
+            market_ok = (row["blend_ev_at_hr"] >= MODEL_EDGE_MIN_EV) if self_ref else \
+                (row["market_ev_at_hr"] >= MARKET_MAX_AGAINST)
             model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= MODEL_EDGE_MIN_EV \
-                and lo * dec - 1 >= F["min_ev_low"] and row["market_ev_at_hr"] >= MARKET_MAX_AGAINST
+                and lo * dec - 1 >= F["min_ev_low"] and market_ok
             if not (mk_line or model_edge):
                 notes.append(f"{venue} {sd} {row['hr_american']:+d}: model {mp:.0%} ({row['model_ev_at_hr']:+.1%}), "
                              f"market fair {decimal_to_american(1 / cons):+d} ({row['market_ev_at_hr']:+.1%})")

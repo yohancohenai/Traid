@@ -393,3 +393,14 @@ def test_empty_board_retries_soon_and_old_list_costs_nothing(db, monkeypatch):
     assert op.sweep(db, now + timedelta(minutes=10), need=True)["why"] == "not due"
     op.sweep(db, now + timedelta(minutes=31), need=True)         # retried after ~30 min, not 2 h
     assert len(calls) == 2
+
+
+def test_dk_predictions_own_margin_does_not_block_model_edge():
+    # DK Predictions -194 / +144 (~6.9% margin): the only market price is the venue's own
+    mk = {"status": "ok", "books": 1, "hard_rock": None, "consensus_p1": 0.384,
+          "refs": {"draftkings-predictions": (2.44, 1.515)}}
+    send, info = decide_with_market("p2", 0.76, -194, mk, _Pred(0.24, 0.19, 0.29))   # model 76% on p2
+    assert send and info["side"] == "p2" and info["venue"] == "DraftKings Predictions"
+    # model barely above the market: average of model+market doesn't clear 2% -> no pick
+    send, _ = decide_with_market("p2", 0.64, -194, mk, _Pred(0.36, 0.33, 0.39))
+    assert not send

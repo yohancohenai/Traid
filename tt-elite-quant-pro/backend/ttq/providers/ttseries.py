@@ -218,9 +218,11 @@ class TTSeriesResultsProvider(ResultsProvider):
         lo = since.astimezone(WARSAW).replace(tzinfo=None) - timedelta(hours=12)
         hi = until.astimezone(WARSAW).replace(tzinfo=None)
         cards = [c for c in self.list_tournaments() if lo <= c.local_start <= hi and f"tts-{c.tid}" not in self.skip_refs]
+        tids = [c.tid for c in cards]
+        # Tournaments that fell off the list while still unfinished (their results came in later): re-read by id
+        tids += [t for t in getattr(self, "stale_tids", []) if t not in tids]
         matches = []
-        for c in cards:
-            ms, _ = self.fetch_tournament(c.tid)
+        for tid in tids:
+            ms, _ = self.fetch_tournament(tid)
             matches += ms
-        return matches, {"tournaments": [c.tid for c in cards], "requests": self.requests,
-                         "skipped_complete": len(self.skip_refs)}
+        return matches, {"tournaments": tids, "requests": self.requests, "skipped_complete": len(self.skip_refs)}
