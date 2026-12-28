@@ -73,3 +73,14 @@ def test_recent_results_shows_win_loss_pending(f, db):
                    {"match_id": m2.id, "side": "p2", "p": 0.6, "min_american": 110}])
     res = {r["result"] for r in recent_results(db)}
     assert res == {"WIN", "pending"}
+
+
+def test_pick_on_replaced_player_is_void(f, db):
+    now = utcnow()
+    m = _finished(f, db, True)
+    log_picks(db, [{"match_id": m.id, "side": "p1", "p": 0.6, "min_american": -150}], now=now - timedelta(days=3))
+    m.player1_id = f.player().id          # substitute played instead of the picked player
+    m.winner_id = m.player1_id
+    db.flush()
+    r = grade(db, now - timedelta(days=7), now)
+    assert (r["voids"], r["wins"], r["losses"]) == (1, 0, 0)

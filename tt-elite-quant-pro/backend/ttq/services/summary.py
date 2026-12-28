@@ -39,8 +39,20 @@ def log_picks(db: Session, picks: list[dict], now: datetime | None = None) -> No
     cutoff = now - timedelta(days=KEEP_DAYS)
     log = {k: v for k, v in log.items() if datetime.fromisoformat(v["sent_at"]) > cutoff}
     for pk in picks:
-        log[str(pk["match_id"])] = {**pk, "sent_at": now.isoformat()}
+        entry = {**pk, "sent_at": now.isoformat()}
+        m = db.get(Match, int(pk["match_id"]))
+        if m is not None and "pick_player_id" not in entry:
+            entry["pick_player_id"] = m.player1_id if pk["side"] == "p1" else m.player2_id
+        log[str(pk["match_id"])] = entry
     _save(db, "picks_log", log)
+
+
+def picked_player(m: Match, pk: dict) -> int | None:
+    """The picked player's id, or None if that player no longer plays this match (substitute): the pick is void."""
+    pid = pk.get("pick_player_id")
+    if pid is not None:
+        return pid if pid in (m.player1_id, m.player2_id) else None
+    return m.player1_id if pk["side"] == "p1" else m.player2_id
 
 
 def grade(db: Session, since: datetime, until: datetime) -> dict:
@@ -54,10 +66,10 @@ def grade(db: Session, since: datetime, until: datetime) -> dict:
         if m is None or m.status in ("SCHEDULED", "LIVE"):
             pending += 1
             continue
-        if m.status in ("CANCELLED", "WALKOVER", "RETIRED") or m.winner_id is None:
+        picked = picked_player(m, pk)
+        if m.status in ("CANCELLED", "WALKOVER", "RETIRED") or m.winner_id is None or picked is None:
             voids += 1
             continue
-        picked = m.player1_id if pk["side"] == "p1" else m.player2_id
         staked += 1
         prob_sum += float(pk.get("p") or 0)
         if m.winner_id == picked:
@@ -98,7 +110,9 @@ def _hard_rock(db: Session, since: datetime, until: datetime) -> dict:
         m = db.get(Match, int(mid))
         if m is None or m.winner_id is None or m.status != "FINISHED":
             continue
-        picked = m.player1_id if pk["side"] == "p1" else m.player2_id
+        picked = picked_player(m, pk)
+        if picked is None:
+            continue
         if m.winner_id == picked:
             bw += 1
             bunits += american_to_decimal(price) - 1
@@ -167,8 +181,8 @@ def recent_results(db: Session, n: int = 12, now: datetime | None = None) -> lis
         m = db.get(Match, int(mid))
         if m is None:
             continue
-        picked = m.player1_id if pk["side"] == "p1" else m.player2_id
-        if m.status in ("CANCELLED", "WALKOVER", "RETIRED"):
+        picked = picked_player(m, pk)
+        if m.status in ("CANCELLED", "WALKOVER", "RETIRED") or picked is None:
             res = "void"
         elif m.winner_id is None:
             res = "pending"

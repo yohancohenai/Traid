@@ -205,7 +205,8 @@ def build_picks(db: Session, now: datetime | None = None, stats: dict | None = N
 
 MARKET_DISAGREE = 0.0     # model and market must agree: at Hard Rock's price the consensus of the other books must not say -EV
 HR_OUTLIER = 0.12         # skip if Hard Rock's no-vig chance is 12+ points away from every other book (stale/void line)
-PRICE_MIN, PRICE_MAX = 1.50, 3.00   # only -200 to +200: no -500 favourites (one loss wipes out five wins)
+PRICE_MIN, PRICE_MAX = 1.40, 3.00   # only -250 to +200: no -500 favourites (one loss wipes out five wins)
+SELF_REF_BLEND_MIN_EV = 0.005      # at a venue that is its own only price: model+market average must be +0.5% EV
 HR_MIN_EDGE = 0.015       # Hard Rock must pay 1.5%+ above the fair (no-vig) price of the sharper books
 MODEL_MAX_AGAINST = -0.03 # and our model must not say the bet is clearly -EV
 MARKET_MAX_AGAINST = -0.05  # a model-edge pick is allowed unless the other books say it's clearly -EV
@@ -226,7 +227,7 @@ def _sides(pred, p_fav: float, fav_side: str) -> list[tuple[str, float, float]]:
 def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, pred=None,
                        F: dict | None = None, allow_no_hr: bool = True, model_min_p: float | None = None) -> tuple[bool, dict]:
     """A pick is sent only when the live market confirms a mispriced Hard Rock line:
-    Hard Rock's price is in the -200..+200 band, the model has >= min_ev at that price (and >= min_ev_low at the low
+    Hard Rock's price is in the -250..+200 band, the model has >= min_ev at that price (and >= min_ev_low at the low
     end of its range), and the consensus of the other books also says +EV. Either side of the match can qualify;
     the side with the biggest edge vs the market wins. No market data -> no pick."""
     info: dict = {"market": (mk or {}).get("status", "not checked")}
@@ -275,9 +276,9 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
                    "model_ev_at_hr": round(mp * dec - 1, 4), "blend_ev_at_hr": round(pb * dec - 1, 4),
                    "market_ev_at_hr": round(cons * dec - 1, 4)}
             if not (PRICE_MIN <= dec <= PRICE_MAX):
-                notes.append(f"{venue} {sd} {row['hr_american']:+d} outside -200..+200")
+                notes.append(f"{venue} {sd} {row['hr_american']:+d} outside -250..+200")
                 continue
-            # Two ways to qualify (both need the -200..+200 band):
+            # Two ways to qualify (both need the -250..+200 band):
             #  A. misplaced line: the venue pays 1.5%+ over the other books' fair price, model doesn't object;
             #  B. model edge: the model sees 2%+ EV at the venue's price, still +EV at the cautious end of its range,
             #     and the market isn't clearly against it.
@@ -288,7 +289,7 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
             # average of model and market must still clear the edge: the model has to outweigh the market.
             slug = dict((lbl, sl) for sl, lbl in BET_VENUES).get(venue)
             self_ref = slug is not None and set(refs) <= {slug}
-            market_ok = (row["blend_ev_at_hr"] >= MODEL_EDGE_MIN_EV) if self_ref else \
+            market_ok = (row["blend_ev_at_hr"] >= SELF_REF_BLEND_MIN_EV) if self_ref else \
                 (row["market_ev_at_hr"] >= MARKET_MAX_AGAINST)
             model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= MODEL_EDGE_MIN_EV \
                 and lo * dec - 1 >= F["min_ev_low"] and market_ok
@@ -329,7 +330,7 @@ def _decide_without_hr(p: float, side: str, pred, cons_p1: float, mk: dict, F: d
     """No Hard Rock price at the last sweep. Pick the side both the model and the market make the favourite (model
     60%+ is checked upstream), estimate its chance as the average of model and market (markets are usually the
     better single estimate, the model adds its own information), and send the minimum Hard Rock price that gives
-    >= BLEND_MIN_EV at that chance, inside -200..+200 and within REACH of what the other books pay. Hard Rock often
+    >= BLEND_MIN_EV at that chance, inside -250..+200 and within REACH of what the other books pay. Hard Rock often
     lags the market, so this is a 'misplaced line' alert: bet only if Hard Rock is at or above it."""
     from ttq.odds.math import decimal_to_american
     refs = mk.get("refs") or {}
@@ -349,7 +350,7 @@ def _decide_without_hr(p: float, side: str, pred, cons_p1: float, mk: dict, F: d
         am = round_up_american(need_d)
         need = american_to_decimal(am)
         if need > PRICE_MAX:
-            notes.append(f"{sd}: would need {am:+d}, outside -200..+200")
+            notes.append(f"{sd}: would need {am:+d}, outside -250..+200")
             continue
         if not offered or need > offered * REACH:
             notes.append(f"{sd}: needs {am:+d}, other books only pay {decimal_to_american(offered) if offered else 0:+d}")

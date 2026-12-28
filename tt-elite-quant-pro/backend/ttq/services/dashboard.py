@@ -81,15 +81,18 @@ def _picks(db: Session, tz) -> tuple[list[dict], dict]:
         m = db.get(Match, int(mid))
         if m is None:
             continue
-        picked_id = m.player1_id if pk["side"] == "p1" else m.player2_id
+        from ttq.services.summary import picked_player
+        picked_id = picked_player(m, pk)
         name = pk.get("pick_name") or (m.player1.canonical_name if pk["side"] == "p1" else m.player2.canonical_name)
         result, units = "pending", None
-        if m.status in ("CANCELLED", "WALKOVER", "RETIRED") or (m.status == "FINISHED" and m.winner_id is None):
+        if m.status in ("CANCELLED", "WALKOVER", "RETIRED") or (m.status == "FINISHED" and m.winner_id is None) \
+                or picked_id is None:
             result = "void"
         elif m.status == "FINISHED":
             won = m.winner_id == picked_id
             result = "won" if won else "lost"
-            units = round(american_to_decimal(pk["min_american"]) - 1, 2) if won else -1.0
+            paid = pk.get("hr_auto_dec") or american_to_decimal(pk["min_american"])   # same price as the scorecard
+            units = round(paid - 1, 2) if won else -1.0
             rec["w" if won else "l"] += 1
             rec["units"] += units
         hr = pk.get("hr_price")

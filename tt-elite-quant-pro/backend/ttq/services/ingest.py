@@ -91,8 +91,13 @@ def upsert_match(db: Session, pm: ProviderMatch, provider: ResultsProvider) -> t
                   best_of=pm.best_of, result_sources=[])
         db.add(m)
     elif (m.player1_id, m.player2_id) != (p1, p2):
-        log.warning("player mismatch on update", extra={"match_id": m.id})
-        return m, "player_mismatch"
+        if m.status in ("FINISHED", "RETIRED", "WALKOVER", "CANCELLED") and m.result_verified:
+            log.warning("player mismatch on a verified final match", extra={"match_id": m.id})
+            return m, "player_mismatch"
+        # the official schedule replaced a player (substitute): follow it, or the result is never recorded.
+        # Picks on a player who no longer plays are graded void (summary.picked_player).
+        log.info("players changed on official schedule", extra={"match_id": m.id})
+        m.player1_id, m.player2_id = p1, p2
     if m.status in ("FINISHED", "RETIRED", "WALKOVER", "CANCELLED") and m.result_verified:
         return m, "final"  # never overwrite a verified final result silently
     m.scheduled_at = as_utc(pm.scheduled_at)

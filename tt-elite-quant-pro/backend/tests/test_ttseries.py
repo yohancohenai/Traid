@@ -166,3 +166,18 @@ def test_stale_unfinished_tournaments_are_listed(f, db):
     m.tournament_id = t.id
     db.flush()
     assert stale_tournament_ids(db, utcnow()) == [777]
+
+
+def test_substitute_player_is_followed_until_final(db):
+    """tt-series replaced a player in a scheduled match: the match takes the new players, so its result is recorded."""
+    import dataclasses
+    p = TTSeriesResultsProvider(client=httpx.Client(), rate=RateLimiter(0))
+    ms = [m for m in parse_tournament(page("inprogress.html"), 424) if m.status == "SCHEDULED"]
+    pm = ms[0]
+    m, _ = upsert_match(db, pm, p)
+    db.flush()
+    old_p2 = m.player2_id
+    sub = dataclasses.replace(pm, p2_name="Zenon Zastepca", p2_ref="999999")
+    m2, status = upsert_match(db, sub, p)
+    db.flush()
+    assert m2.id == m.id and status != "player_mismatch" and m2.player2_id != old_p2

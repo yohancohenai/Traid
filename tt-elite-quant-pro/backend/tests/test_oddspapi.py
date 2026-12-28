@@ -91,7 +91,7 @@ def test_heavy_favourite_outside_band_is_never_sent():
     pred = _Pred(0.88, 0.85, 0.91)
     mk = {"status": "ok", "books": 30, "hard_rock": (1.20, 4.5), "consensus_p1": 0.82}   # -500
     send, info = decide_with_market("p1", 0.88, -550, mk, pred)
-    assert not send and "outside -200..+200" in info["reason"]
+    assert not send and "outside -250..+200" in info["reason"]
 
 
 def test_underdog_can_be_the_misplaced_line():
@@ -295,9 +295,9 @@ def test_model_edge_qualifies_without_a_misplaced_line():
 def test_floor_never_below_band_and_still_qualifies():
     from ttq.services.targets import qualifying_floor
     F = {"min_ev": 0.03, "min_ev_low": 0.0}
-    # misplaced line on a heavy favourite: floor must not drop below -200 (1.50)
+    # misplaced line on a heavy favourite: floor must not drop below -250 (1.40)
     info = {"why": "misplaced line", "side": "p1", "p": 0.71, "model_p": 0.72, "consensus_p": 0.70, "hr_decimal": 1.55}
-    assert qualifying_floor(info, _Pred(0.72, 0.68, 0.76), F) >= 1.50
+    assert qualifying_floor(info, _Pred(0.72, 0.68, 0.76), F) >= 1.40
     # at its own floor the pick must still pass every rule of its route
     info = {"why": "misplaced line", "side": "p1", "p": 0.64, "model_p": 0.62, "consensus_p": 0.66, "hr_decimal": 1.70}
     f = qualifying_floor(info, _Pred(0.62, 0.58, 0.66), F)
@@ -403,4 +403,15 @@ def test_dk_predictions_own_margin_does_not_block_model_edge():
     assert send and info["side"] == "p2" and info["venue"] == "DraftKings Predictions"
     # model barely above the market: average of model+market doesn't clear 2% -> no pick
     send, _ = decide_with_market("p2", 0.64, -194, mk, _Pred(0.36, 0.33, 0.39))
+    assert not send
+
+
+def test_heavier_favourites_down_to_minus_250_allowed():
+    # DK Predictions -230 / +175: model 80% on the favourite -> model edge, inside the new -250 band
+    mk = {"status": "ok", "books": 1, "hard_rock": None, "consensus_p1": 0.67,
+          "refs": {"draftkings-predictions": (1.435, 2.75)}}
+    send, info = decide_with_market("p1", 0.80, -230, mk, _Pred(0.80, 0.76, 0.84))
+    assert send and info["side"] == "p1"
+    mk["refs"] = {"draftkings-predictions": (1.33, 3.3)}      # -300: still outside the band
+    send, _ = decide_with_market("p1", 0.85, -300, mk, _Pred(0.85, 0.81, 0.89))
     assert not send

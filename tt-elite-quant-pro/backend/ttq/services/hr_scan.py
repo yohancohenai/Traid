@@ -5,7 +5,7 @@ table-tennis list to the bot in Telegram (no reply needed). The bot reads every 
 matches them to the official schedule, and compares each Hard Rock price with:
   - the fair price: the average of the model and the DraftKings no-vig price when a recent DraftKings board has the
     match, otherwise the model alone (stricter edge required);
-  - the band -200..+200.
+  - the band -250..+200.
 Every value line is sent back as a normal "New Bet Recommendation" (logged and graded like any pick), followed by a
 short summary of everything read.
 """
@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 EDGE_WITH_MARKET = 0.02     # Hard Rock vs the model/market blend
 EDGE_MODEL_ONLY = 0.04      # no market price available: the model alone must see a bigger edge
-PRICE_MIN, PRICE_MAX = 1.50, 3.00
+PRICE_MIN, PRICE_MAX = 1.40, 3.00
 MARKET_MAX_AGE_MIN = 180
 
 
