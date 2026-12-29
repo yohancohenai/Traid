@@ -415,3 +415,15 @@ def test_heavier_favourites_down_to_minus_250_allowed():
     mk["refs"] = {"draftkings-predictions": (1.33, 3.3)}      # -300: still outside the band
     send, _ = decide_with_market("p1", 0.85, -300, mk, _Pred(0.85, 0.81, 0.89))
     assert not send
+
+
+def test_dk_favourite_three_points_over_fair_is_a_pick():
+    # DK -150 / +120 (no-vig fav ~58.3%); model 62% on the favourite: 3.7 pts over fair, +3% EV at -150
+    mk = {"status": "ok", "books": 1, "hard_rock": None, "consensus_p1": 0.583,
+          "refs": {"draftkings-predictions": (1.667, 2.2)}}
+    send, info = decide_with_market("p1", 0.62, -150, mk, _Pred(0.62, 0.55, 0.69))
+    assert send and info["side"] == "p1"
+    # only 2 points over fair -> no pick; a 56% "favourite" -> no pick
+    assert not decide_with_market("p1", 0.60, -150, mk, _Pred(0.60, 0.55, 0.65))[0]
+    mk2 = dict(mk, consensus_p1=0.52, refs={"draftkings-predictions": (1.85, 1.92)})
+    assert not decide_with_market("p1", 0.56, -118, mk2, _Pred(0.56, 0.5, 0.62))[0]

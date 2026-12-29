@@ -206,7 +206,10 @@ def build_picks(db: Session, now: datetime | None = None, stats: dict | None = N
 MARKET_DISAGREE = 0.0     # model and market must agree: at Hard Rock's price the consensus of the other books must not say -EV
 HR_OUTLIER = 0.12         # skip if Hard Rock's no-vig chance is 12+ points away from every other book (stale/void line)
 PRICE_MIN, PRICE_MAX = 1.40, 3.00   # only -250 to +200: no -500 favourites (one loss wipes out five wins)
-SELF_REF_BLEND_MIN_EV = 0.005      # at a venue that is its own only price: model+market average must be +0.5% EV
+# At a venue that is its own only price (DraftKings Predictions): edge audit, Dec 2026, 115 finished matches /
+# 222 checked prices: the model's favourite (58%+) priced 3+ points above the venue's no-vig chance won 71% (+21%
+# ROI, n=21); smaller gaps and coin-flips lost money. So there: favourite + 3-point gap + not -EV at the price.
+SELF_REF_MIN_GAP = 0.03
 HR_MIN_EDGE = 0.015       # Hard Rock must pay 1.5%+ above the fair (no-vig) price of the sharper books
 MODEL_MAX_AGAINST = -0.03 # and our model must not say the bet is clearly -EV
 MARKET_MAX_AGAINST = -0.05  # a model-edge pick is allowed unless the other books say it's clearly -EV
@@ -292,10 +295,12 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
             # average of model and market must still clear the edge: the model has to outweigh the market.
             slug = dict((lbl, sl) for sl, lbl in BET_VENUES).get(venue)
             self_ref = slug is not None and set(refs) <= {slug}
-            market_ok = (row["blend_ev_at_hr"] >= SELF_REF_BLEND_MIN_EV) if self_ref else \
-                (row["market_ev_at_hr"] >= MARKET_MAX_AGAINST)
-            model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= MODEL_EDGE_MIN_EV \
-                and lo * dec - 1 >= F["min_ev_low"] and market_ok
+            if self_ref:
+                model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and mp - cons >= SELF_REF_MIN_GAP \
+                    and row["model_ev_at_hr"] >= 0
+            else:
+                model_edge = mp >= (model_min_p or MODEL_PICK_MIN_P) and row["model_ev_at_hr"] >= MODEL_EDGE_MIN_EV \
+                    and lo * dec - 1 >= F["min_ev_low"] and row["market_ev_at_hr"] >= MARKET_MAX_AGAINST
             if not (mk_line or model_edge):
                 notes.append(f"{venue} {sd} {row['hr_american']:+d}: model {mp:.0%} ({row['model_ev_at_hr']:+.1%}), "
                              f"market fair {decimal_to_american(1 / cons):+d} ({row['market_ev_at_hr']:+.1%})")
