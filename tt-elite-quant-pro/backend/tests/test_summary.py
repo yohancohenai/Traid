@@ -84,3 +84,21 @@ def test_pick_on_replaced_player_is_void(f, db):
     db.flush()
     r = grade(db, now - timedelta(days=7), now)
     assert (r["voids"], r["wins"], r["losses"]) == (1, 0, 0)
+
+
+def test_edge_audit_scores_checked_prices(f, db):
+    from ttq.models import AppSetting
+    from ttq.services.summary import edge_audit
+    w = _finished(f, db, True)          # p1 won
+    l = _finished(f, db, False)         # p2 won
+    db.add(AppSetting(key="market_checks", value={"items": [
+        {"match_id": w.id, "sent": True, "evals": [{"v": "DraftKings Predictions", "s": "p1", "d": 1.6, "mp": 0.72,
+                                                    "lo": 0.68, "c": 0.6}]},
+        {"match_id": l.id, "sent": False, "reason": "DraftKings Predictions p1 -150: model 66% (+10.0%), "
+                                                    "market fair -133 (-6.6%)"}]}))
+    db.flush()
+    r = edge_audit(db)
+    assert r["matches"] == 2 and r["sides"] == 2
+    assert r["by_model_minus_fair"]["+0.12..+1.00"] == {"n": 1, "win": 1.0, "units": 0.6, "roi": 0.6, "model": 0.72}
+    assert r["by_model_minus_fair"]["+0.08..+0.12"]["units"] == -1.0      # parsed from the old text note
+    assert r["sent"]["n"] == 1

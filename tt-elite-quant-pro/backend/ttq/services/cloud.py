@@ -103,6 +103,11 @@ def cloud_cycle(window_minutes: int = 35, min_minutes: int = 10, hold_minutes: f
         from ttq.services.summary import recent_results
         return recent_results(db)
     out["recent_picks"] = jobs.run_job("recent_picks", recent)
+
+    def audit(db):
+        from ttq.services.summary import edge_audit
+        return edge_audit(db)
+    out["edge_audit"] = jobs.run_job("edge_audit", audit)
     return out
 
 

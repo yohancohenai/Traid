@@ -275,6 +275,9 @@ def decide_with_market(side: str, p: float, min_american: int, mk: dict | None, 
                    "hr_american": decimal_to_american(dec), "hr_decimal": round(dec, 3), "consensus_p": round(cons, 4),
                    "model_ev_at_hr": round(mp * dec - 1, 4), "blend_ev_at_hr": round(pb * dec - 1, 4),
                    "market_ev_at_hr": round(cons * dec - 1, 4)}
+            # every side checked is kept (compact) so the edge audit can score rejected prices against results
+            info.setdefault("evals", []).append({"v": venue, "s": sd, "d": round(dec, 3), "mp": round(mp, 4),
+                                                 "lo": round(lo, 4), "c": round(cons, 4)})
             if not (PRICE_MIN <= dec <= PRICE_MAX):
                 notes.append(f"{venue} {sd} {row['hr_american']:+d} outside -250..+200")
                 continue
@@ -444,7 +447,7 @@ def closing_lines(db: Session, now: datetime | None = None) -> dict:
 
 def _log_market_check(db: Session, row: dict) -> None:
     r = db.get(AppSetting, "market_checks")
-    items = (list(r.value.get("items", [])) if r else [])[-299:] + [row]
+    items = (list(r.value.get("items", [])) if r else [])[-1999:] + [row]
     if r:
         r.value = {"items": items}
     else:

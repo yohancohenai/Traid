@@ -198,3 +198,61 @@ def recent_results(db: Session, n: int = 12, now: datetime | None = None) -> lis
                               if m.sets_p1 is not None else ""),          # sets from the picked player's side
                     "result": res, "you": pk.get("hr_action")})
     return out
+
+
+_NOTE = None
+
+
+def _evals_from_notes(reason: str) -> list[dict]:
+    """Older market checks kept only text notes, e.g. "DraftKings Predictions p2 -186: model 69% (+6.9%), market fair
+    -155 (-6.6%)". Recover venue, side, price, model chance and fair chance from them."""
+    import re
+    from ttq.odds.math import american_to_decimal as a2d
+    global _NOTE
+    _NOTE = _NOTE or re.compile(r"(Hard Rock|DraftKings Predictions) (p[12]) ([+-]\d+): model (\d+)% \([^)]*\), "
+                                r"market fair ([+-]\d+)")
+    out = []
+    for v, sd, am, mp, fair in _NOTE.findall(reason or ""):
+        out.append({"v": v, "s": sd, "d": a2d(int(am)), "mp": int(mp) / 100, "lo": None, "c": 1 / a2d(int(fair))})
+    return out
+
+
+def edge_audit(db: Session) -> dict:
+    """Every price the bot checked (sent or not), scored against the final result at that price. Buckets by how far
+    the model is above the venue's fair chance, and by the model+market average EV: shows which edge level actually
+    makes money, so the pick rules can be tuned on evidence instead of guesses."""
+    r = _row(db, "market_checks")
+    items = (r.value or {}).get("items", []) if r else []
+    seen, rows = set(), []
+    for it in items:
+        mid = it.get("match_id")
+        if mid is None or mid in seen:
+            continue
+        m = db.get(Match, int(mid))
+        if m is None or m.status != "FINISHED" or m.winner_id is None:
+            continue
+        evs = it.get("evals") or _evals_from_notes(it.get("reason") or "")
+        if not evs:
+            continue
+        seen.add(mid)
+        for e in evs:
+            if not (1.40 <= e["d"] <= 3.00):
+                continue
+            won = m.winner_id == (m.player1_id if e["s"] == "p1" else m.player2_id)
+            gap = e["mp"] - e["c"]                      # model chance minus the venue's fair chance
+            blend = (e["mp"] + e["c"]) / 2 * e["d"] - 1
+            rows.append((gap, blend, e["mp"], won, (e["d"] - 1) if won else -1.0, bool(it.get("sent"))))
+
+    def summ(sel):
+        n = len(sel)
+        if not n:
+            return {"n": 0}
+        return {"n": n, "win": round(sum(x[3] for x in sel) / n, 3), "units": round(sum(x[4] for x in sel), 2),
+                "roi": round(sum(x[4] for x in sel) / n, 3), "model": round(sum(x[2] for x in sel) / n, 3)}
+    gaps = [(-1, 0), (0, 0.03), (0.03, 0.05), (0.05, 0.08), (0.08, 0.12), (0.12, 1)]
+    blends = [(-1, -0.03), (-0.03, -0.01), (-0.01, 0.005), (0.005, 0.02), (0.02, 1)]
+    return {"matches": len(seen), "sides": len(rows),
+            "by_model_minus_fair": {f"{a:+.2f}..{b:+.2f}": summ([x for x in rows if a <= x[0] < b]) for a, b in gaps},
+            "by_blend_ev": {f"{a:+.3f}..{b:+.3f}": summ([x for x in rows if a <= x[1] < b]) for a, b in blends},
+            "fav_model_58plus_gap_3plus": summ([x for x in rows if x[2] >= 0.58 and x[0] >= 0.03]),
+            "sent": summ([x for x in rows if x[5]])}
