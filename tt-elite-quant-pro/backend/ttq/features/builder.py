@@ -62,7 +62,8 @@ def shrunk_rate(wins: float, n: float, k: float = 10.0) -> float:
 class PlayerHistory:
     __slots__ = ("results", "resid", "opp", "set_w", "set_n", "pts_w", "pts_n", "pts_matches",
                  "match_times", "n", "wins", "vs_stronger_w", "vs_stronger_n", "deciders", "set_diff",
-                 "timed_resid", "venue_resid", "tod_resid", "all_resid")
+                 "timed_resid", "venue_resid", "tod_resid", "all_resid",
+                 "close_w", "close_n", "fs_w", "fs_n", "cb_w", "cb_n", "fr_w", "fr_n")
 
     def __init__(self):
         self.results: deque = deque(maxlen=50)      # 1/0
@@ -82,6 +83,12 @@ class PlayerHistory:
         self.venue_resid: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
         self.tod_resid: dict[int, list[float]] = defaultdict(lambda: [0.0, 0.0])
         self.all_resid = [0.0, 0.0]
+        # playing style, from the set scores: close sets (won by 2, incl. deuce), first sets, comebacks after losing
+        # the first set, and front-running (closing out after winning it)
+        self.close_w = self.close_n = 0.0
+        self.fs_w = self.fs_n = 0.0
+        self.cb_w = self.cb_n = 0.0
+        self.fr_w = self.fr_n = 0.0
 
 
 FEATURES_RATING = ["elo_p", "dyn_elo_p", "glicko_p", "bayes_p", "set_elo_p", "bt_p",
@@ -90,7 +97,8 @@ FEATURES_FORM = ["wr_diff", "l5_diff", "l10_diff", "l20_diff", "l50_diff", "adj_
                  "h2h_share", "h2h_n", "h2h_days", "set_pct_diff", "set_diff_avg_diff", "pts_share_diff",
                  "common_opp_diff", "vs_stronger_diff", "sameday_diff", "rest_h_diff", "load3d_diff",
                  "inactive_d_diff", "stability_diff", "decider_rate_diff", "min_n", "n_diff_log",
-                 "pts_coverage", "level_major", "mom24_diff", "tod_diff"]
+                 "pts_coverage", "level_major", "mom24_diff", "tod_diff",
+                 "clutch_diff", "first_set_diff", "comeback_diff", "closeout_diff"]
 # Computed but not used by the models: in a Nov 2026 rolling test (3 folds, 5.4k matches) venue_diff made predictions
 # worse and session_diff did nothing. They stay available for re-testing once more history exists.
 FEATURES_EXPERIMENTAL = ["session_diff", "venue_diff"]
@@ -190,6 +198,11 @@ class FeatureBuilder:
         f["mom24_diff"] = recent(ha, 24, 5) - recent(hb, 24, 5)
         f["venue_diff"] = (split(ha, ha.venue_resid, m.venue) - split(hb, hb.venue_resid, m.venue)) if m.venue else 0.0
         f["tod_diff"] = split(ha, ha.tod_resid, tod) - split(hb, hb.tod_resid, tod)
+        # playing style (shrunk towards 50%: few close sets / comebacks say little)
+        f["clutch_diff"] = shrunk_rate(ha.close_w, ha.close_n, 15) - shrunk_rate(hb.close_w, hb.close_n, 15)
+        f["first_set_diff"] = shrunk_rate(ha.fs_w, ha.fs_n, 10) - shrunk_rate(hb.fs_w, hb.fs_n, 10)
+        f["comeback_diff"] = shrunk_rate(ha.cb_w, ha.cb_n, 8) - shrunk_rate(hb.cb_w, hb.cb_n, 8)
+        f["closeout_diff"] = shrunk_rate(ha.fr_w, ha.fr_n, 8) - shrunk_rate(hb.fr_w, hb.fr_n, 8)
         f["_n1"], f["_n2"] = ha.n, hb.n
         return f
 
@@ -239,6 +252,21 @@ class FeatureBuilder:
                 h.vs_stronger_w += r
             if gw + gl == 5:
                 h.deciders += 1
+            if m.set_points:
+                mine = [(x, y) if pid == a else (y, x) for x, y in m.set_points]
+                for x, y in mine:
+                    if abs(x - y) == 2:
+                        h.close_n += 1
+                        h.close_w += 1.0 if x > y else 0.0
+                x1, y1 = mine[0]
+                h.fs_n += 1
+                h.fs_w += 1.0 if x1 > y1 else 0.0
+                if x1 < y1:
+                    h.cb_n += 1
+                    h.cb_w += r
+                else:
+                    h.fr_n += 1
+                    h.fr_w += r
         key = (min(a, b), max(a, b))
         rec = self.h2h[key]
         rec[0] += 1.0 if ((a == key[0]) == bool(m.p1_won)) else 0.0

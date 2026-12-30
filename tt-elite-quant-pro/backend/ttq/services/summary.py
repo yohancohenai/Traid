@@ -5,6 +5,7 @@ price you would have taken, so the record is conservative: betting at a better H
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,8 @@ from ttq.core.timeutil import utcnow
 from ttq.models import AppSetting, Match
 from ttq.odds.math import american_to_decimal
 from ttq.services.app_settings import get_setting
+
+log = logging.getLogger(__name__)
 
 KEEP_DAYS = 90
 
@@ -163,6 +166,10 @@ def weekly_summary_job(db: Session, now: datetime | None = None, force: bool = F
     all_time = grade(db, now - timedelta(days=KEEP_DAYS), now)
     from ttq.services.alerts import raise_alert
     text = summary_text(week, all_time, start_local, end_local - timedelta(days=1))
+    try:
+        text += "\n\n" + learned_text(db)
+    except Exception:  # noqa  the scorecard must go out even if this part fails
+        log.exception("learned_text failed")
     raise_alert(db, "weekly_summary", "TT Elite weekly scorecard", text, f"weekly:{week_key}:{now:%H%M%S}" if force
                 else f"weekly:{week_key}", "INFO", False, rate_limited=False)
     _save(db, "weekly_summary_last", {"week": week_key, "at": now.isoformat()})
@@ -256,3 +263,34 @@ def edge_audit(db: Session) -> dict:
             "by_blend_ev": {f"{a:+.3f}..{b:+.3f}": summ([x for x in rows if a <= x[1] < b]) for a, b in blends},
             "fav_model_58plus_gap_3plus": summ([x for x in rows if x[2] >= 0.58 and x[0] >= 0.03]),
             "sent": summ([x for x in rows if x[5]])}
+
+
+GROUP_NAMES = {"ratings": "player ratings", "uncertainty": "how much history each player has", "form": "recent form",
+               "h2h": "head-to-head record", "sets_points": "set and point records", "opponents": "results vs common "
+               "and stronger opponents", "workload": "fatigue and rest", "context": "tournament level",
+               "situational": "time of day and 24-hour momentum", "style": "playing style (close sets, first sets, "
+               "comebacks)"}
+
+
+def learned_text(db: Session) -> str:
+    """What the bot learned: which kinds of player information the current model found useful (each retrain tests
+    them and drops the ones that don't help), and how the edge zones did against real results."""
+    from sqlalchemy import select as _select
+    from ttq.ml.train import FEATURE_GROUPS
+    from ttq.models import ModelVersion
+    champ = db.scalars(_select(ModelVersion).where(ModelVersion.status == "CHAMPION", ModelVersion.is_demo.is_(False))
+                       .order_by(ModelVersion.trained_at.desc())).first()
+    lines = ["What the bot learned"]
+    if champ:
+        feats = set(champ.features or [])
+        used = [GROUP_NAMES.get(g, g) for g, cols in FEATURE_GROUPS.items() if feats & set(cols)]
+        dropped = [GROUP_NAMES.get(g, g) for g, cols in FEATURE_GROUPS.items() if not feats & set(cols)]
+        lines.append(f"Model {champ.name} ({champ.trained_at:%b %d}) uses: " + ", ".join(used))
+        if dropped:
+            lines.append("Tested and not helping right now: " + ", ".join(dropped))
+    a = edge_audit(db)
+    z = a.get("fav_model_58plus_gap_3plus") or {}
+    if z.get("n"):
+        lines.append(f"Pick zone (58%+ favourite, 3+ pts over fair) on {a['matches']} recent matches: "
+                     f"{z['n']} bets, {z['win']:.0%} won, {z['units']:+.1f}u")
+    return "\n".join(lines)

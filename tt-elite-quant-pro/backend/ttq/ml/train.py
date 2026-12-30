@@ -35,6 +35,7 @@ FEATURE_GROUPS = {
     "workload": ["sameday_diff", "rest_h_diff", "load3d_diff", "inactive_d_diff"],
     "context": ["level_major"],
     "situational": ["mom24_diff", "tod_diff"],
+    "style": ["clutch_diff", "first_set_diff", "comeback_diff", "closeout_diff"],
 }
 PROB_FEATURES = {"elo_p", "dyn_elo_p", "glicko_p", "bayes_p", "set_elo_p", "bt_p", "h2h_share"}
 

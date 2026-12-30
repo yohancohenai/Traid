@@ -84,3 +84,18 @@ def test_training_is_chronological_and_calibration_measured():
         p = tm.predict(P["test"])
         assert ((p >= 0) & (p <= 1)).all()
     assert res["champion"] in res["models"]
+
+
+def test_playing_style_features_from_set_scores():
+    from datetime import datetime, timedelta, timezone
+    from ttq.features.builder import FeatureBuilder, MatchRecord
+    fb = FeatureBuilder()
+    t0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    # player 1 keeps losing the first set and coming back, winning the close sets
+    for i in range(6):
+        fb.update(MatchRecord(id=i, p1=1, p2=100 + i, scheduled_at=t0 + timedelta(hours=i), p1_won=True,
+                              sets_p1=3, sets_p2=1, set_points=[(5, 11), (12, 10), (11, 9), (11, 7)]))
+    h = fb.h[1]
+    assert (h.cb_w, h.cb_n, h.fs_w, h.fs_n, h.close_w, h.close_n) == (6, 6, 0, 6, 12, 12)
+    f = fb.features(MatchRecord(id=99, p1=1, p2=2, scheduled_at=t0 + timedelta(days=1)))
+    assert f["comeback_diff"] > 0.1 and f["clutch_diff"] > 0.1 and f["first_set_diff"] < -0.1

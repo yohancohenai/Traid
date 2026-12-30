@@ -102,3 +102,8 @@ def test_edge_audit_scores_checked_prices(f, db):
     assert r["by_model_minus_fair"]["+0.12..+1.00"] == {"n": 1, "win": 1.0, "units": 0.6, "roi": 0.6, "model": 0.72}
     assert r["by_model_minus_fair"]["+0.08..+0.12"]["units"] == -1.0      # parsed from the old text note
     assert r["sent"]["n"] == 1
+
+
+def test_weekly_scorecard_includes_what_was_learned(f, db):
+    from ttq.services.summary import learned_text
+    assert learned_text(db).startswith("What the bot learned")
